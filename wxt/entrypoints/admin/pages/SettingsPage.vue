@@ -12,6 +12,7 @@ import {
   getRemoteConfig, connectAndRegister, updateNickname,
   disconnect, saveRemoteConfig, SYNC_INTERVALS,
 } from '@/utils/remoteClient.js'
+import { loadAdaptRules, normalizeAdaptRules, DEFAULT_ADAPT_RULES_URL } from '@/utils/adaptRules.js'
 
 const appStore = useAppStore()
 
@@ -484,12 +485,116 @@ onMounted(async () => {
   }
   loadStorage()
   await refreshRemote()
+  await refreshAdaptRules()
   // 未连接且昵称为空时，用个人资料昵称预填
   if (!connected.value && !nicknameInput.value) {
     const p = await getProfile()
     if (p.nickname && p.nickname !== '我') nicknameInput.value = p.nickname
   }
 })
+
+// ── 1688 页面适配规则热更新（搜索页改版时无需重装插件，本机数据不受影响）──
+const adaptRulesText = ref('')
+const adaptRulesUrl = ref('')
+const adaptRulesStatus = ref('')
+const adaptRulesAutoInfo = ref('')
+const adaptSaving = ref(false)
+const adaptFetching = ref(false)
+
+function fmtCheckTime(ts) {
+  const d = new Date(ts)
+  const p = n => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+async function refreshAdaptRules() {
+  const {
+    adaptRules, adaptRulesUrl: savedUrl, adaptRulesCheckedAt, adaptRulesCheckError,
+  } = await browser.storage.local.get(['adaptRules', 'adaptRulesUrl', 'adaptRulesCheckedAt', 'adaptRulesCheckError'])
+  if (savedUrl) adaptRulesUrl.value = savedUrl
+  else if (!adaptRulesUrl.value) adaptRulesUrl.value = DEFAULT_ADAPT_RULES_URL
+  const cur = await loadAdaptRules()
+  adaptRulesText.value = JSON.stringify(cur, null, 2)
+  adaptRulesStatus.value = adaptRules
+    ? `已应用自定义规则（版本 ${cur.version}）`
+    : `使用内置规则（版本 ${cur.version}）`
+  if (!adaptRulesCheckedAt) adaptRulesAutoInfo.value = '尚未自动检查远程规则'
+  else if (adaptRulesCheckError) adaptRulesAutoInfo.value = `上次检查失败：${adaptRulesCheckError}（${fmtCheckTime(adaptRulesCheckedAt)}）`
+  else adaptRulesAutoInfo.value = `上次检查远程规则：${fmtCheckTime(adaptRulesCheckedAt)}`
+}
+
+function parseAdaptRulesText(text) {
+  return normalizeAdaptRules(JSON.parse(text))
+}
+
+async function saveAdaptRules(rules) {
+  await browser.storage.local.set({
+    adaptRules: rules,
+    adaptRulesUrl: adaptRulesUrl.value.trim(),
+    adaptRulesCheckedAt: Date.now(),
+    adaptRulesCheckError: '',
+  })
+  await refreshAdaptRules()
+}
+
+async function applyAdaptRules() {
+  let rules
+  try {
+    rules = parseAdaptRulesText(adaptRulesText.value)
+  } catch (e) {
+    ElMessage.error('规则格式错误：' + (e.message || e))
+    return
+  }
+  adaptSaving.value = true
+  try {
+    await saveAdaptRules(rules)
+    ElMessage.success('规则已应用，刷新 1688 页面后生效')
+  } finally {
+    adaptSaving.value = false
+  }
+}
+
+function onAdaptFile(ev) {
+  const file = ev.target.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = async (e) => {
+    adaptRulesText.value = String(e.target.result || '')
+    await applyAdaptRules()
+  }
+  reader.readAsText(file)
+  ev.target.value = ''
+}
+
+async function downloadAdaptRules() {
+  const url = adaptRulesUrl.value.trim()
+  if (!url) {
+    ElMessage.warning('请先填写规则 URL')
+    return
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    ElMessage.warning('规则 URL 需以 http:// 或 https:// 开头')
+    return
+  }
+  adaptFetching.value = true
+  try {
+    const res = await fetch(url, { cache: 'no-store' })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const rules = parseAdaptRulesText(await res.text())
+    await saveAdaptRules(rules)
+    ElMessage.success('规则已下载并应用，刷新 1688 页面后生效')
+  } catch (e) {
+    ElMessage.error('下载/解析规则失败：' + (e.message || e))
+  } finally {
+    adaptFetching.value = false
+  }
+}
+
+async function resetAdaptRules() {
+  await browser.storage.local.remove('adaptRules')
+  await refreshAdaptRules()
+  ElMessage.success('已恢复内置规则')
+}
 
 // ── 所有设置修改后自动保存（无防抖，立即落盘）──
 async function autoSave() {
@@ -773,6 +878,42 @@ async function autoSave() {
         <el-form-item label="净化详情页链接">
           <el-switch v-model="pageSwitches.enableCleanUrl" active-text="开启" inactive-text="关闭" @change="autoSave" />
           <div class="switch-desc">进入详情页自动去掉链接后缀参数，页面右侧出现悬浮按钮可一键复制干净链接</div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- 页面适配规则热更新：1688 搜索页改版时无需重装插件 -->
+    <el-card style="margin-bottom:16px">
+      <template #header>1688 页面适配规则（搜索页改版时热更新，不用重装插件）</template>
+      <el-form label-width="110px">
+        <el-form-item label="当前状态">
+          <el-tag :type="adaptRulesStatus.startsWith('已应用') ? 'success' : 'info'" size="small">{{ adaptRulesStatus }}</el-tag>
+          <span class="switch-desc" style="margin-left:10px">{{ adaptRulesAutoInfo }}</span>
+        </el-form-item>
+        <el-form-item label="规则 JSON">
+          <el-input
+            v-model="adaptRulesText"
+            type="textarea"
+            :rows="10"
+            spellcheck="false"
+            style="font-family: Menlo, Consolas, monospace; font-size: 12px"
+          />
+          <div class="switch-desc">
+            1688 改版时只需更新此规则：renderConfigs 配卡片挂载选择器，supplierSelectors 配供应商名选择器，genericSelectors 配兜底扫描，offerIdAttrs 配直接取商品 ID 的属性；应用后刷新 1688 页面生效，本机数据不受影响。
+          </div>
+        </el-form-item>
+        <el-form-item label="操作">
+          <el-button type="primary" :loading="adaptSaving" @click="applyAdaptRules">应用规则</el-button>
+          <label class="import-btn">
+            <input type="file" accept=".json" style="display:none" @change="onAdaptFile" />
+            <el-button plain>导入 JSON 文件</el-button>
+          </label>
+          <el-button plain :loading="adaptFetching" @click="downloadAdaptRules">从 URL 下载</el-button>
+          <el-button text type="danger" @click="resetAdaptRules">恢复内置默认</el-button>
+        </el-form-item>
+        <el-form-item label="规则 URL">
+          <el-input v-model="adaptRulesUrl" placeholder="https://.../adapt-rules.json" style="width:420px" />
+          <div class="switch-desc">默认指向本仓库 standalone-local 分支的规则文件；后台每 6 小时自动检查更新一次，打开 1688 列表页时也会触发检查（失败静默），也可点「从 URL 下载」立即拉取应用</div>
         </el-form-item>
       </el-form>
     </el-card>

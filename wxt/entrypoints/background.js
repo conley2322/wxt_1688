@@ -4,8 +4,10 @@
 import { handle } from '../utils/localapi.js'
 import { syncOnce } from '../utils/remoteClient.js'
 import { chatComplete } from '../utils/aiClient.js'
+import { refreshAdaptRulesFromRemote } from '../utils/adaptRules.js'
 
 const ALARM_NAME = 'alocs-sync'
+const ADAPT_RULES_ALARM = 'alocs-adapt-rules'
 const aiCtrls = new Map()
 
 export default defineBackground(() => {
@@ -35,10 +37,18 @@ export default defineBackground(() => {
       sendResponse({ code: 200 })
       return true
     }
+    // 1688 页面打开时通知检查远程适配规则（6 小时内只查一次）
+    if (message?.type === 'adapt-rules-refresh') {
+      safeRefreshAdaptRules()
+        .then(data => sendResponse({ code: 200, data }))
+        .catch(e => sendResponse({ code: 500, message: e.message }))
+      return true
+    }
   })
 
   browser.alarms.onAlarm.addListener((a) => {
     if (a.name === ALARM_NAME) safeSync()
+    if (a.name === ADAPT_RULES_ALARM) safeRefreshAdaptRules()
   })
 
   // 按「同步方式 + 间隔」重建定时闹钟
@@ -56,11 +66,16 @@ export default defineBackground(() => {
   })
 
   // 浏览器启动 / 扩展安装更新：自动模式才同步，手动模式不打扰
-  browser.runtime.onStartup.addListener(() => { applySchedule(); autoSyncIfEnabled() })
-  browser.runtime.onInstalled.addListener(() => { applySchedule(); autoSyncIfEnabled() })
+  browser.runtime.onStartup.addListener(() => { applySchedule(); autoSyncIfEnabled(); safeRefreshAdaptRules() })
+  browser.runtime.onInstalled.addListener(() => { applySchedule(); autoSyncIfEnabled(); safeRefreshAdaptRules() })
 
   applySchedule()
   autoSyncIfEnabled()
+  // 页面适配规则：每 6 小时自动检查一次远程 JSON（throttle 在 refreshAdaptRulesFromRemote 内）
+  browser.alarms.get(ADAPT_RULES_ALARM).then(a => {
+    if (!a) browser.alarms.create(ADAPT_RULES_ALARM, { periodInMinutes: 360 })
+  })
+  safeRefreshAdaptRules()
 
   async function autoSyncIfEnabled() {
     const { syncMode } = await browser.storage.local.get('syncMode')
@@ -79,6 +94,18 @@ export default defineBackground(() => {
       return null
     } finally {
       syncing = false
+    }
+  }
+
+  // 远程规则检查失败静默（网络不通时不打扰用户，继续用本地/内置规则）
+  async function safeRefreshAdaptRules() {
+    try {
+      const r = await refreshAdaptRulesFromRemote()
+      if (r && r.updated) console.log('[adapt-rules] 已自动更新规则到版本', r.version)
+      return r || null
+    } catch (e) {
+      console.warn('[adapt-rules] 自动检查失败:', e.message)
+      return null
     }
   }
 })

@@ -8,6 +8,10 @@ import App from '../entrypoints/box/App.vue'
 import { api as dataApi } from '../utils/dataClient.js'
 import { setupIm } from '../entrypoints/im/inject.js'
 import FactoryNoteCard from '../entrypoints/box/components/FactoryNoteCard.vue'
+import { DEFAULT_ADAPT_RULES, loadAdaptRules } from '../utils/adaptRules.js'
+
+// ── 页面适配规则（默认内置，可由设置页热更新；每轮 renderAll 从 storage 重读）──
+const listRules = JSON.parse(JSON.stringify(DEFAULT_ADAPT_RULES))
 
 // 列表页域名：搜索结果 / 货源列表 / 首页 / 以图搜图
 const LIST_HOSTS = ['s.1688.com', 'search.1688.com', 'www.1688.com', 'air.1688.com']
@@ -19,10 +23,11 @@ const NON_SHOP_HOSTS = new Set(['www', 's', 'search', 'detail', 'air', 'r', 'log
 
 // ── 列表页：从卡片 DOM 权威提取供应商名（精确文本，不做模糊猜测）──
 function extractSupplierName(card) {
-  // 以图搜图卡片：div[class*="shopName"]
-  const shopNameEl = card.querySelector('[class*="shopName--"], [class*="shopName"]')
-  if (shopNameEl) {
-    const t = shopNameEl.textContent.trim()
+  // 可热更新的选择器（新版搜索页：sellerInformationText--，title 为完整公司名）
+  for (const sel of listRules.supplierSelectors) {
+    const el = card.querySelector(sel)
+    if (!el) continue
+    const t = ((el.textContent || '').trim() || (el.getAttribute && el.getAttribute('title')) || '').trim()
     if (t && t.length <= 40) return t
   }
   // 2026-11 改版搜索页卡片：shopRow--xxx 内指向店铺子域名的链接（如 hongchuan88.1688.com）
@@ -126,6 +131,10 @@ export default defineContentScript({
     const isFactorySearch = isListHost && /\/company\/pc\/factory_search\.htm/.test(location.pathname)
     console.log(`[box] 分流结果: ${isListHost ? '列表页流程' : '供应商店铺页流程'}${isFactorySearch ? ' → 找工厂页' : ''}`)
     pageLabel = isListHost ? '本页' : '本店'
+    if (isListHost) {
+      // 通知 background 检查远程适配规则（6 小时内只查一次，失败静默）
+      try { browser.runtime.sendMessage({ type: 'adapt-rules-refresh' }).catch(() => {}) } catch {}
+    }
 
     // ── 页面加载提示（Element Plus Notification）──
     // 每条消息独立弹出、几秒后自动消失；同时出现多条时由 Element Plus 自动向下排队。
@@ -300,18 +309,8 @@ export default defineContentScript({
     // ════════════════════════════════════════════════
     // A. 搜索/货源/首页/以图搜图 列表页（DOM 选择器规则）
     // ════════════════════════════════════════════════
-    const renderConfigs = [
-      // 旧版搜索页瀑布流（部分用户仍命中）
-      { key: 'search', parent: '.feeds-wrapper', child: '> a' },
-      // 2026-11 改版搜索页：list.offerList--xxx > cell.gridCell--xxx > (a.offerCard--xxx | div.ad-offer)
-      // 以 gridCell 为挂载单元：普通卡与广告位（div.ad-offer）共用同一个格子容器，
-      // 一并覆盖；卡片固定高度，box 挂在格子里才能撑开布局不遮挡
-      { key: 'search', parent: '[class*="offerList--"]', child: '[class*="gridCell--"]', mountSelf: true },
-      // 货源列表 / 以图搜图页（air.1688.com/kapp/1688-search/pc-image-search，卡片为 searchOfferWrapper--xxx）
-      { key: 'offerList', parent: '[class*="offerListLayoutWrapper"]', child: '[class*="searchOfferWrapper"]' },
-      // 首页推荐/精选货源：卡片本身是 .offer-card-container，offerId 在 data-aplus-report 属性里
-      { key: 'home', parent: '.swiper-slide .list-padding', child: '.offer-card-container' },
-    ]
+    // 卡片挂载规则见 utils/adaptRules.js 的 DEFAULT_ADAPT_RULES.renderConfigs，
+    // 运行时由 listRules 提供（可在设置页导入 JSON 热更新，不用重装插件）
 
     // offer_id 提取：读埋点属性优先，其次链接参数。
     // 1688 的 data-aplus-report 是「^」分隔的埋点串，可用字段：
@@ -321,6 +320,11 @@ export default defineContentScript({
     // 注意 data-key-value="offer_xxx" 不是商品 ID，不能读
     function readOfferIdFromNode(node) {
       if (!node || !node.getAttribute) return ''
+      // 规则里配置的直接 ID 属性（2026-12 新版：gridCell 上 data-offer-expose-id / data-complete-offer-id）
+      for (const attr of listRules.offerIdAttrs) {
+        const v = node.getAttribute(attr) || ''
+        if (/^\d{6,}$/.test(v)) return v
+      }
       const href = node.getAttribute('href') || ''
       const renderkey = node.getAttribute('data-renderkey') || ''
       const aplus = node.getAttribute('data-aplus-report') || ''
@@ -348,7 +352,7 @@ export default defineContentScript({
     }
 
     async function loadBatchData(configs) {
-      const cfgs = configs || renderConfigs
+      const cfgs = configs || listRules.renderConfigs
       const allCards = cfgs.flatMap(cfg =>
         Array.from(document.querySelectorAll(`${cfg.parent} ${cfg.child}`))
       )
@@ -426,7 +430,8 @@ export default defineContentScript({
     function genericFindCards() {
       const seen = new Set()
       const cards = []
-      for (const el of document.querySelectorAll('[data-renderkey], a[href*="offerId="], [data-aplus-report*="item_id@"]')) {
+      if (!listRules.genericSelectors.length) return cards
+      for (const el of document.querySelectorAll(listRules.genericSelectors.join(', '))) {
         const id = extractOfferId(el)
         if (!id || seen.has(id)) continue
         // 只取最外层卡片根：祖先已入选的嵌套元素跳过，避免重复挂载
@@ -440,6 +445,18 @@ export default defineContentScript({
     function renderGeneric() {
       const cards = genericFindCards()
       console.log(`[box:list] 常规规则未命中，埋点属性兜底扫描到 ${cards.length} 张卡片`)
+      // 兜底路径同样要读数据：否则卡片只能显示空的「出现 0 / 浏览 0」（无折线图）
+      const offerIds = new Set()
+      const supplierMap = {}
+      for (const el of cards) {
+        const id = extractOfferId(el)
+        if (!id) continue
+        offerIds.add(id)
+        const card = el.closest('[class*="gridCell--"]') || (el.tagName === 'A' && el.parentElement) || el
+        const name = extractSupplierName(card)
+        if (name) supplierMap[id] = name
+      }
+      if (offerIds.size) requestBatch([...offerIds], 'list', supplierMap)
       let mounted = 0
       for (const el of cards) {
         if (el.dataset.rendered) continue
@@ -463,8 +480,14 @@ export default defineContentScript({
     }
 
     const renderAll = async () => {
+      // 每轮重读适配规则：设置页导入新规则 JSON 后，页面 DOM 变化触发本轮即可生效
+      try {
+        Object.assign(listRules, await loadAdaptRules())
+      } catch (e) {
+        console.error('[box:list] 读取适配规则失败:', e)
+      }
       // 渲染开关（按 key 分组：search/offerList/home）
-      let cfgs = renderConfigs
+      let cfgs = listRules.renderConfigs
       try {
         const stored = await browser.storage.local.get('appSettings')
         const s = stored.appSettings || {}
@@ -473,7 +496,8 @@ export default defineContentScript({
           offerList: s.enableOfferList !== false,
           home: s.enableHomeRecommend !== false,
         }
-        cfgs = renderConfigs.filter(cfg => flags[cfg.key])
+        // 自定义规则里未知 key 默认开启，仅显式关闭才跳过
+        cfgs = listRules.renderConfigs.filter(cfg => flags[cfg.key] !== false)
         console.log(`[box:list] 渲染开关: search=${flags.search}, offerList=${flags.offerList}, home=${flags.home}`)
       } catch (e) {
         console.error('[box:list] 读取设置失败:', e)
