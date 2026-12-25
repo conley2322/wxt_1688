@@ -77,11 +77,17 @@ export const useDomStore = defineStore('dom', () => {
         || archiveOrdinaryFactoryName1?.innerText
         || homesuperFactoryName2?.innerText
         || archiveOrdinaryFactoryName2?.innerText
-      // 地址兜底：详情页改版后旧选择器可能失配，从页面文本里找「公司地址/工厂地址/经营地址」或「所在地区」
+      // 地址兜底：详情页改版后旧选择器可能失配，从页面文本里找「地址/公司地址/工厂地址」或「所在地区」
+      // （详情页新版通常不展示地址，此处仅兼容仍保留地址的页面版本）
       const extractAddressByText = () => {
         const text = String(document.body?.innerText || '').replace(/\r/g, '')
-        const m = text.match(/(?:公司地址|工厂地址|经营地址|详细地址)\s*[：:]\s*([^\n]{4,80})/)
-        if (m) return m[1].trim()
+        const skip = /收货地址|退货地址|发货地址|联系地址|邮寄地址|账单地址/
+        for (const raw of text.split('\n')) {
+          const line = raw.trim()
+          if (!line || line.length > 120 || skip.test(line)) continue
+          const m = line.match(/(?:公司地址|工厂地址|经营地址|详细地址|地址)\s*[：:]\s*(.{4,80})/)
+          if (m) return m[1].trim().replace(/^中国\s*/, '')
+        }
         const r = text.match(/所在地区\s*[：:]?\s*([^\n]{2,40})/)
         return r ? r[1].trim() : ''
       }

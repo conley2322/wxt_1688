@@ -62,11 +62,42 @@ function getPageSupplierName() {
   return fallback
 }
 
-// 店铺页地址（尽力而为）：页面文本里显式带「公司地址/工厂地址/经营地址」时提取，供「我的货源」展示
+// 店铺页地址（尽力而为）：店铺页公司介绍/页脚通常展示「地址：...」，
+// 逐行扫描并排除收货/退货等非工厂地址，供「我的货源」与工厂地图使用
 function extractPageAddress() {
-  const text = String(document.body?.innerText || '').replace(/\r/g, '')
-  const m = text.match(/(?:公司地址|工厂地址|经营地址|详细地址)\s*[：:]\s*([^\n]{4,80})/)
-  return m ? m[1].trim() : ''
+  const lines = String(document.body?.innerText || '').replace(/\r/g, '').split('\n')
+  const skip = /收货地址|退货地址|发货地址|联系地址|邮寄地址|账单地址/
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || line.length > 120 || skip.test(line)) continue
+    const m = line.match(/(?:公司地址|工厂地址|经营地址|详细地址|地址)\s*[：:]\s*(.{4,80})/)
+    if (!m) continue
+    const addr = m[1].trim().replace(/^中国\s*/, '')
+    if (addr.length >= 4) return addr
+  }
+  return ''
+}
+
+// 店铺页地址保存：与商品卡片解耦（页面可能无商品卡片，或地址晚于卡片渲染）；
+// 同一供应商+地址只发一次，扫描节流避免 MutationObserver 高频触发时反复遍历页面文本
+let lastShopAddrKey = ''
+let lastShopAddrCheck = 0
+async function syncShopAddress(pageSupplier) {
+  if (!pageSupplier) return
+  const now = Date.now()
+  if (now - lastShopAddrCheck < 800) return
+  lastShopAddrCheck = now
+  const addr = extractPageAddress()
+  if (!addr) return
+  const key = pageSupplier + '\n' + addr
+  if (key === lastShopAddrKey) return
+  lastShopAddrKey = key
+  try {
+    await dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, address: addr })
+    console.log(`[box:shop] 已保存店铺地址：${pageSupplier} → ${addr}`)
+  } catch (e) {
+    console.warn('[box:shop] 保存店铺地址失败:', e)
+  }
 }
 
 export default defineContentScript({
@@ -583,16 +614,15 @@ export default defineContentScript({
       }
 
       // 供应商名就绪后再请求，确保产品↔供应商映射随记录一起落库
-      if (pendingShopOffers.size === 0) return
       const pageSupplier = getPageSupplierName()
+      // 地址采集独立于商品卡片：即使本页没有标记到商品，也尝试保存公司地址
+      syncShopAddress(pageSupplier)
+      if (pendingShopOffers.size === 0) return
       const offerIds = [...pendingShopOffers]
       if (pageSupplier) {
         const supplierMap = Object.fromEntries(offerIds.map(id => [id, pageSupplier]))
         pendingShopOffers.clear()
         console.log(`[box:shop] 供应商「${pageSupplier}」就绪，请求 ${offerIds.length} 个商品`)
-        // 顺带保存店铺页上的公司地址（提取不到就不发）
-        const shopAddr = extractPageAddress()
-        if (shopAddr) dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, address: shopAddr }).catch(() => {})
         requestBatch(offerIds, 'shop', supplierMap)
       } else if (scanCount >= 10) {
         // 兜底：多轮仍取不到头部名，不无限期等待（无映射，计数为 0）
