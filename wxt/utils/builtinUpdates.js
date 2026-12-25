@@ -8,8 +8,8 @@ export const DEFAULT_BUILTIN_UPDATES = Array.isArray(updatesJson) ? updatesJson 
 export const DEFAULT_BUILTIN_UPDATES_URL =
   'https://raw.githubusercontent.com/conley2322/wxt_1688/standalone-local/wxt/utils/builtin-updates.json'
 
-const STORAGE_KEY = 'builtinUpdatesRemote'
-const CHECK_KEY = 'builtinUpdatesCheckedAt'
+const STORAGE_KEY = 'builtinUpdatesRemoteV2'
+const CHECK_KEY = 'builtinUpdatesCheckedAtV2'
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000 // 6 小时节流
 const FETCH_TIMEOUT = 3000
 
@@ -63,13 +63,16 @@ export async function refreshBuiltinUpdatesFromRemote({ force = false } = {}) {
   }
   try {
     const remote = await fetchBuiltinUpdates()
-    const cur = Array.isArray(stored[STORAGE_KEY]) && stored[STORAGE_KEY].length
+    // 两边都归一化后比较，避免默认数据缺 updated_at 导致误判为「远程有变化」而写入缓存
+    const curList = Array.isArray(stored[STORAGE_KEY]) && stored[STORAGE_KEY].length
       ? stored[STORAGE_KEY]
       : DEFAULT_BUILTIN_UPDATES
+    const cur = normalizeUpdates(curList)
+    const def = normalizeUpdates(DEFAULT_BUILTIN_UPDATES)
     const changed = JSON.stringify(cur) !== JSON.stringify(remote)
     if (changed) {
       // 远程与内置默认一致时清掉缓存，避免无意义覆盖
-      if (JSON.stringify(remote) === JSON.stringify(DEFAULT_BUILTIN_UPDATES)) {
+      if (JSON.stringify(remote) === JSON.stringify(def)) {
         await browser.storage.local.remove(STORAGE_KEY)
       } else {
         await browser.storage.local.set({ [STORAGE_KEY]: remote })
