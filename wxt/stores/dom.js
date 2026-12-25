@@ -77,11 +77,20 @@ export const useDomStore = defineStore('dom', () => {
         || archiveOrdinaryFactoryName1?.innerText
         || homesuperFactoryName2?.innerText
         || archiveOrdinaryFactoryName2?.innerText
+      // 地址兜底：详情页改版后旧选择器可能失配，从页面文本里找「公司地址/工厂地址/经营地址」或「所在地区」
+      const extractAddressByText = () => {
+        const text = String(document.body?.innerText || '').replace(/\r/g, '')
+        const m = text.match(/(?:公司地址|工厂地址|经营地址|详细地址)\s*[：:]\s*([^\n]{4,80})/)
+        if (m) return m[1].trim()
+        const r = text.match(/所在地区\s*[：:]?\s*([^\n]{2,40})/)
+        return r ? r[1].trim() : ''
+      }
       const CompanyAddress1 = archiveOrdinaryFactoryAddress?.innerText
         || archivesuperFactoryAddress?.innerText
         || archiveOrdinaryFactoryAddress1?.innerText
         || archiveOrdinaryFactoryAddress2?.innerText
         || archiveOrdinaryFactoryAddress3?.innerText
+        || extractAddressByText()
 
       // 取元素文本第一行非空行（容器型节点的 innerText 会带「商品库存高稳定」等噪音行）
       const firstLine = el => {

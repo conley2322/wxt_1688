@@ -62,6 +62,13 @@ function getPageSupplierName() {
   return fallback
 }
 
+// 店铺页地址（尽力而为）：页面文本里显式带「公司地址/工厂地址/经营地址」时提取，供「我的货源」展示
+function extractPageAddress() {
+  const text = String(document.body?.innerText || '').replace(/\r/g, '')
+  const m = text.match(/(?:公司地址|工厂地址|经营地址|详细地址)\s*[：:]\s*([^\n]{4,80})/)
+  return m ? m[1].trim() : ''
+}
+
 export default defineContentScript({
   // 宽匹配后按域名分流：
   //   detail.1688.com          → 跳过（win-content 负责）
@@ -583,6 +590,9 @@ export default defineContentScript({
         const supplierMap = Object.fromEntries(offerIds.map(id => [id, pageSupplier]))
         pendingShopOffers.clear()
         console.log(`[box:shop] 供应商「${pageSupplier}」就绪，请求 ${offerIds.length} 个商品`)
+        // 顺带保存店铺页上的公司地址（提取不到就不发）
+        const shopAddr = extractPageAddress()
+        if (shopAddr) dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, address: shopAddr }).catch(() => {})
         requestBatch(offerIds, 'shop', supplierMap)
       } else if (scanCount >= 10) {
         // 兜底：多轮仍取不到头部名，不无限期等待（无映射，计数为 0）

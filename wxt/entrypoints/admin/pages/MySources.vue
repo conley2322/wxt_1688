@@ -68,22 +68,23 @@ function entryMatchSearch(e, kw) {
 // 全部条目 = 货源分组 ∪ 聊天记录供应商（同名合并；聊天-only 的附上可搜索文本）
 const allEntries = computed(() => {
   const map = new Map()
-  for (const g of groups.value) map.set(g.supplier_name, { name: g.supplier_name, group: g, chat: null, chatSearch: '' })
+  for (const g of groups.value) map.set(g.supplier_name, { name: g.supplier_name, group: g, chat: null, chatSearch: '', address: g.archive?.address || '' })
   for (const c of chatSuppliers.value) {
     const key = c.supplier_name || c.display_name || c.login_id
     if (!key) continue
     if (map.has(key)) map.get(key).chat = c
-    else map.set(key, { name: key, group: null, chat: c, chatSearch: `${key} ${c.display_name || ''} ${c.login_id || ''}` })
+    else map.set(key, { name: key, group: null, chat: c, chatSearch: `${key} ${c.display_name || ''} ${c.login_id || ''}`, address: '' })
   }
   // 只有 AI 对话的供应商也列出来（客服面板聊过的内容，后台要能点进去看）
   for (const name of Object.keys(aiChats.value)) {
-    if (!map.has(name)) map.set(name, { name, group: null, chat: null, chatSearch: name })
+    if (!map.has(name)) map.set(name, { name, group: null, chat: null, chatSearch: name, address: '' })
   }
   const list = [...map.values()]
   for (const e of list) {
     const aiTs = (aiChats.value[e.name] || []).reduce((t, m) => Math.max(t, m.at || 0), 0)
     e.lastActivity = Math.max(e.group?.last_activity || 0, e.chat?.last_ts || 0, aiTs)
     e.pinned = pinnedSuppliers.value.includes(e.name)
+    e.address = e.group?.archive?.address || e.address || ''
   }
   return list
 })
@@ -500,6 +501,8 @@ async function loadSupplierProfile(name) {
 const factoryMeta = computed(() => supProfile.value || currentGroup.value?.archive || null)
 const factoryInfo = computed(() => factoryMeta.value?.archive_info || factoryMeta.value?.info || null)
 const factoryRows = computed(() => groupFactoryInfo(factoryInfo.value))
+// 工厂地址：优先供应商档案接口返回的 address，退回分组接口随带的 archive.address
+const currentAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
 
 function fmtTs(ts) {
   if (!ts) return ''
@@ -804,6 +807,7 @@ async function deleteSupplier(name) {
           <span v-if="e.pinned" class="s-pin">📌</span>
           <div class="s-info">
             <div class="s-name">{{ e.name }}</div>
+            <div v-if="e.address" class="s-addr" :title="e.address">📍 {{ e.address }}</div>
             <div class="s-meta">
               <template v-if="e.group">{{ e.group.product_count }} 件商品<template v-if="e.group.comment_count > 0"> · {{ e.group.comment_count }} 条笔记</template></template>
               <template v-if="e.chat">{{ e.group ? ' · ' : '' }}聊天 {{ e.chat.count }} 条<template v-if="e.chat.bytes"> · {{ fmtChatBytes(e.chat.bytes) }}</template></template>
@@ -834,6 +838,7 @@ async function deleteSupplier(name) {
               <template v-if="currentChatSupplier">聊天 {{ currentChatSupplier.count }} 条 · {{ fmtChatBytes(currentChatSupplier.bytes) }}</template>
             </span>
           </div>
+          <div v-if="currentAddress" class="head-addr" :title="currentAddress">📍 {{ currentAddress }}</div>
         </header>
 
         <!-- 右栏子页签（可拖拽排序，顺序持久化） -->
@@ -877,6 +882,12 @@ async function deleteSupplier(name) {
               <span v-if="factoryMeta?.profile_updated_at">更新于 {{ fmtProfileTime(factoryMeta.profile_updated_at) }}</span>
             </div>
           </div>
+
+          <div v-if="currentAddress" class="f-address">
+            <span class="f-key">工厂地址</span>
+            <span class="f-val">{{ currentAddress }}</span>
+          </div>
+          <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页、店铺页或旺旺「档案」后会自动采集）</div>
 
           <template v-if="factoryRows.length">
             <div v-for="g in factoryRows" :key="g.key" class="f-group">
@@ -1256,6 +1267,14 @@ async function deleteSupplier(name) {
 .s-pin-btn:hover { opacity: 1; background: #f0f0f0; }
 .s-pin-btn.on { opacity: 1; filter: none; }
 .s-info { min-width: 0; }
+.s-addr {
+  font-size: 11px;
+  color: #b08a58;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .s-name {
   font-size: 13px;
   font-weight: 600;
@@ -1413,6 +1432,15 @@ async function deleteSupplier(name) {
 .f-title { font-size: 14px; font-weight: 600; color: #303133; }
 .f-sub { font-size: 11px; font-weight: 400; color: #a8abb2; }
 .f-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; font-size: 11px; color: #909399; }
+.f-address {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 8px 10px; margin-bottom: 10px;
+  background: #fdf8f1; border: 1px solid #f3e6d4; border-radius: 6px;
+  font-size: 12px; color: #5c4a33;
+}
+.f-address .f-key { flex-shrink: 0; color: #a57b46; font-weight: 600; }
+.f-address .f-val { word-break: break-all; }
+.f-address.empty { color: #a8abb2; background: #fafafa; border-color: #eee; }
 .f-group {
   border: 1px solid #f0e6d8;
   border-radius: 8px;
@@ -1445,6 +1473,7 @@ async function deleteSupplier(name) {
 }
 .head-title { font-size: 16px; font-weight: 600; color: #303133; }
 .head-meta { font-size: 12px; font-weight: 400; color: #a8abb2; margin-left: 10px; }
+.head-addr { font-size: 12px; color: #b08a58; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 供应商笔记 */
 .supplier-note {

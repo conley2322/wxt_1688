@@ -142,9 +142,9 @@ onMounted(async () => {
       dwellViewedAt.value = res.data.viewed_at || 0
     }
 
-    // 自动创建供应商（后台静默）
+    // 自动创建供应商（后台静默），顺带保存详情页采集到的公司地址
     if (data.CompanyName) {
-      store.createSupplier(data.CompanyName, data.memberId).catch(() => {})
+      store.createSupplier(data.CompanyName, data.memberId, data.CompanyAddress || '').catch(() => {})
     }
 
     // 采集卖家登录 ID → 店铺公司名 映射（旺旺客服页据此把会话对应到真实供应商）
@@ -158,7 +158,7 @@ onMounted(async () => {
         return ''
       })()
       if (sellerLoginId && data.CompanyName) {
-        dataApi('/api/v1/suppliers/bind-loginid', 'POST', { login_id: sellerLoginId, supplier_name: data.CompanyName }).catch(() => {})
+        dataApi('/api/v1/suppliers/bind-loginid', 'POST', { login_id: sellerLoginId, supplier_name: data.CompanyName, address: data.CompanyAddress || '' }).catch(() => {})
       }
     } catch {}
   } catch (e) {

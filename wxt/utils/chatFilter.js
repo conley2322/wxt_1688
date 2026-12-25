@@ -33,25 +33,29 @@ export function classifyChat(messages) {
     const text = normalizeText(m.text)
     const media = hasMedia(m)
     const link = hasLink(m)
+    const isMe = m.sender === 'me'
     let reason = ''
     if (!text && !media && !link) {
       reason = 'empty'
-    } else if (text && SYSTEM_RE.test(text)) {
-      reason = 'system'
-    } else if (text && text.length <= 40 && AUTO_RE.test(text)) {
-      reason = 'auto'
-    } else if (text && text.length <= 12 && GREETING_RE.test(text)) {
-      reason = 'greeting'
-    } else if (text && text.length <= 2 && !/[\u4e00-\u9fa5]/.test(text) && !/\d/.test(text) && !media && !link) {
-      // 只滤纯符号/表情的短内容；「没有」「可以」「有」这类中文短回复就是有效答复，不能丢
-      reason = 'short'
-    } else if (text && text === prevText) {
-      // 同一句紧邻重复（自动回复常见）
-      reason = 'duplicate'
-    } else if (text) {
-      const n = (textCount.get(text) || 0) + 1
-      textCount.set(text, n)
-      if (n >= 4) reason = 'duplicate' // 同一句话出现 4 次以上视为群发/模板
+    } else if (!isMe) {
+      // 只对对方消息做噪音过滤：我发送的消息（包括「你好」等开场白）永远保留，避免被「隐藏无用消息」隐藏
+      if (text && SYSTEM_RE.test(text)) {
+        reason = 'system'
+      } else if (text && text.length <= 40 && AUTO_RE.test(text)) {
+        reason = 'auto'
+      } else if (text && text.length <= 12 && GREETING_RE.test(text)) {
+        reason = 'greeting'
+      } else if (text && text.length <= 2 && !/[\u4e00-\u9fa5]/.test(text) && !/\d/.test(text) && !media && !link) {
+        // 只滤纯符号/表情的短内容；「没有」「可以」「有」这类中文短回复就是有效答复，不能丢
+        reason = 'short'
+      } else if (text && text === prevText) {
+        // 同一句紧邻重复（自动回复常见）
+        reason = 'duplicate'
+      } else if (text) {
+        const n = (textCount.get(text) || 0) + 1
+        textCount.set(text, n)
+        if (n >= 4) reason = 'duplicate' // 同一句话出现 4 次以上视为群发/模板
+      }
     }
     if (reason) {
       stats[reason]++
@@ -60,7 +64,7 @@ export function classifyChat(messages) {
     }
     kept.push(m)
     stats.kept++
-    prevText = text
+    if (!isMe) prevText = text
   }
   return { messages: kept, stats }
 }

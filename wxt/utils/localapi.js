@@ -430,11 +430,17 @@ async function route(path, method, body, query) {
     return ok({ offer_id: body.offer_id })
   }
   if (path === '/api/v1/suppliers' && method === 'POST') {
-    const exist = await db.get('suppliers', body.name)
+    const name = String(body.name || '').trim()
+    if (!name) return { code: 400, message: 'name 必填' }
+    const addr = String(body.address || '').trim().slice(0, 120)
+    const exist = await db.get('suppliers', name)
     if (!exist) {
-      await db.put('suppliers', { name: body.name, address: '', memberId: body.memberId || '', created_at: Date.now() })
+      await db.put('suppliers', { name, address: addr, memberId: body.memberId || '', created_at: Date.now() })
+    } else if (addr && exist.address !== addr) {
+      exist.address = addr
+      await db.put('suppliers', exist)
     }
-    return ok({ name: body.name })
+    return ok({ name })
   }
 
   // ── 卡片批量信息（box）──
@@ -629,6 +635,7 @@ async function route(path, method, body, query) {
       // 页面按 search_blob 做本地过滤，一处覆盖三类来源，且不区分大小写
       const blobParts = [
         name,
+        sup?.address || '',
         ...(sup?.loginIds || []),
         sup?.year || '',
         ...Object.values(archiveInfo || {}),
@@ -647,6 +654,7 @@ async function route(path, method, body, query) {
         products: prods,
         product_count: prods.length,
         archive: sup ? {
+          address: sup.address || '',
           year: sup.year || '',
           info: archiveInfo,
           loginIds: sup.loginIds || [],
@@ -1141,13 +1149,14 @@ async function route(path, method, body, query) {
     const loginId = String(body.login_id || '').trim()
     const name = String(body.supplier_name || '').trim()
     if (!loginId || !name) return { code: 400, message: 'login_id / supplier_name 必填' }
+    const addr = String(body.address || '').trim().slice(0, 120)
     let s = await db.get('suppliers', name)
     if (!s) {
-      s = { name, address: '', memberId: '', loginIds: [loginId], created_at: Date.now() }
+      s = { name, address: addr, memberId: '', loginIds: [loginId], created_at: Date.now() }
     } else {
       const ids = new Set(s.loginIds || [])
       ids.add(loginId)
-      s = { ...s, loginIds: [...ids] }
+      s = { ...s, loginIds: [...ids], ...(addr ? { address: addr } : {}) }
     }
     await db.put('suppliers', s)
     return ok({ name, login_id: loginId })
@@ -1216,6 +1225,7 @@ async function route(path, method, body, query) {
     if (!s) return ok(null)
     return ok({
       name: s.name,
+      address: s.address || '',
       year: s.year || '',
       archive_info: s.archive_info || null,
       loginIds: s.loginIds || [],
@@ -1249,7 +1259,14 @@ async function route(path, method, body, query) {
       s = { ...s, loginIds: [...ids] }
     }
     if (body.year) s.year = String(body.year).slice(0, 20)
-    if (body.info && typeof body.info === 'object') s.archive_info = body.info
+    if (body.info && typeof body.info === 'object') {
+      s.archive_info = body.info
+      // 档案里若含地址字段（公司地址/工厂地址/经营地址/地址），同步到 suppliers.address
+      const addrKey = Object.keys(body.info).find(k => /地址/.test(k))
+      const addrVal = addrKey ? String(body.info[addrKey] || '').trim().slice(0, 120) : ''
+      if (addrVal) s.address = addrVal
+    }
+    if (body.address) s.address = String(body.address).trim().slice(0, 120)
     s.profile_updated_at = Date.now()
     await db.put('suppliers', s)
     // 摘除其他供应商名下的同名 login_id（防历史污染映射互相抢）
