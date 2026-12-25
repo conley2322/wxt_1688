@@ -13,17 +13,21 @@ description: 拉取并查询 ALOCS-1688 单机版浏览器插件的本地数据�
 前提：**QQ 浏览器以远程调试端口 9222 启动**，且插件已启用。
 
 ```bash
-# 从 QQ 浏览器实时拉取，写入 ~/.alocs-data/latest.json（同时按天归档）
+# 从 QQ 浏览器实时拉取，写入 ~/.alocs-data/alocs.sqlite（SQLite，约 2MB）
 node .claude/skills/alocs-data/pull.js
 
 # 浏览器没开时自动以调试端口启动再拉取（适合定时任务）
 node .claude/skills/alocs-data/pull.js --launch
+
+# 可选：同时写一份 JSON（~/.alocs-data/latest.json）；保留聊天图片 base64
+node .claude/skills/alocs-data/pull.js --write-json --with-images
 ```
 
 输出文件：
 
-- `~/.alocs-data/latest.json`：最新数据（`query.js` 默认优先读它）
-- `~/.alocs-data/alocs-backup-YYYY-MM-DD.json`：按天归档
+- `~/.alocs-data/alocs.sqlite`：最新数据（`query.js` 默认优先读它）
+- `--write-json` 时额外写 `~/.alocs-data/latest.json`
+- 默认不保存聊天图片 base64，只在 `chat_messages.image_count` 记录图片数量（否则文件会到 40MB+）
 
 拉取内容：`products`、`view_records`、`appear_records`、`suppliers`、`comments`（备注）、`chat_messages`、`updates`、`operation_logs`、`profile`、`remote_snapshot`，外加 `ai_supplier_chats`（供应商 AI 对话）。
 不包含：AI 接口 Key、Rerank Key、页面设置（不会读取导出）。
@@ -76,6 +80,9 @@ node .claude/skills/alocs-data/query.js ai-chats 创展
 
 # 所有备注
 node .claude/skills/alocs-data/query.js notes 打样
+
+# 直接对 SQLite 执行只读 SQL（输出 JSON，适合复杂统计）
+node .claude/skills/alocs-data/query.js sql "SELECT supplier_name, COUNT(*) n FROM chat_messages GROUP BY supplier_name ORDER BY n DESC LIMIT 10"
 ```
 
 通用选项：
@@ -94,16 +101,22 @@ node .claude/skills/alocs-data/query.js notes 打样
 5. 问报价/交期/起订量/承诺时，以聊天记录原文和备注为准，引用具体供应商名与时间，不臆造未出现的信息
 6. 拉取失败（调试端口连不上）时，提示用户用带调试端口的启动器打开 QQ 浏览器，不要回退去读过期文件冒充最新数据
 
-## 数据结构（本地 JSON）
+## 数据结构（SQLite 表 / JSON 字段）
 
-| 字段 | 内容 |
+`~/.alocs-data/alocs.sqlite` 表结构（列名与备份 JSON 字段对应，可直接用 `sql` 命令或任意 SQLite 工具查）：
+
+| 表 | 主要列 |
 |---|---|
-| `products` | `{ offer_id, title, main_img_url, supplier_name }` |
-| `suppliers` | `{ name, loginIds, year, archive_info: {经营模式, 交易方式, 认证信息, 厂房面积, 员工人数, 主营信息, 货描相符, 响应速度, 发货速度, 回头率…}, profile_updated_at }` |
-| `comments` | `{ kind: 'supplier'\|'product', target, text(HTML), created_at }` |
-| `view_records` / `appear_records` | `{ offer_id, viewed_at / appeared_at(ms) }` |
-| `chat_messages` | `{ id, supplier_name, display_name, login_id, sender: 'me'\|'them', nick, ts, text, images }` |
-| `ai_supplier_chats` | `{ 供应商名: [{ id, role: 'user'\|'assistant', text, at }] }`（仅 CDP 拉取包含） |
+| `meta` | `key, value`（app / exportedAt / source） |
+| `products` | `offer_id, title, main_img_url, supplier_name, created_at` |
+| `suppliers` | `name, address, member_id, login_ids(JSON), year, archive_info(JSON: 经营模式/认证信息/员工人数/回头率…), profile_updated_at, raw(完整 JSON)` |
+| `comments` | `id, kind('supplier'\|'product'), target, text(HTML), created_at, updated_at` |
+| `view_records` / `appear_records` | `offer_id, viewed_at / appeared_at(ms)` |
+| `chat_messages` | `id, conversation_code, login_id, display_name, supplier_name, sender('me'\|'them'), nick, time, ts, text, image_count, images(默认 NULL)` |
+| `ai_supplier_chats` | `supplier_name, idx, id, role('user'\|'assistant'), text, at` |
+| `updates` / `operation_logs` / `profile` / `remote_snapshot` | 更新日志、操作日志、个人资料、远端快照 |
+
+也兼容手动导出的备份 JSON（`--file <alocs-backup-*.json>`），字段名与表列基本一致，`images` 为数组。
 
 ## 注意
 

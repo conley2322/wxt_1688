@@ -91,11 +91,11 @@
 2. 拉取数据（不需要人工点导出）：
 
 ```bash
-node .claude/skills/alocs-data/pull.js           # 实时拉取到 ~/.alocs-data/latest.json（同时按天归档）
+node .claude/skills/alocs-data/pull.js           # 实时拉取写入 ~/.alocs-data/alocs.sqlite（SQLite，约 2MB）
 node .claude/skills/alocs-data/pull.js --launch  # 浏览器没开时自动带调试端口启动再拉取（适合定时任务）
 ```
 
-3. 支持 Skill 的 AI 会自动发现 `.claude/skills/alocs-data`；也可以直接运行零依赖查询脚本（Node 18+，默认读 `~/.alocs-data/latest.json`，也兼容手动导出的备份）：
+3. 支持 Skill 的 AI 会自动发现 `.claude/skills/alocs-data`；也可以直接运行零依赖查询脚本（读 SQLite 需 Node 22+，读 JSON 支持 Node 18+；默认读 `~/.alocs-data/alocs.sqlite`，也兼容手动导出的备份）：
 
 ```bash
 node .claude/skills/alocs-data/query.js stats                        # 总览 + 浏览 Top 供应商/商品
@@ -106,12 +106,14 @@ node .claude/skills/alocs-data/query.js products 炒锅                 # 商品
 node .claude/skills/alocs-data/query.js chats 创展 --keyword 交期      # 某供应商聊天记录
 node .claude/skills/alocs-data/query.js ai-chats 创展                 # 某供应商 AI 对话记录
 node .claude/skills/alocs-data/query.js notes 打样                   # 所有备注
+node .claude/skills/alocs-data/query.js sql "SELECT COUNT(*) FROM chat_messages"  # 只读 SQL 查询
 ```
 
-- 覆盖：供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录；CDP 拉取还包含 AI 对话 `ai_supplier_chats`
-- 不含接口 Key、设置；拉取为实时快照
+- 数据文件是 SQLite（表：`products / suppliers / comments / view_records / appear_records / chat_messages / updates / operation_logs / profile / remote_snapshot / ai_supplier_chats / meta`），可直接用 `sql` 命令或任意 SQLite 工具查询
+- 覆盖：供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录、AI 对话；不含接口 Key、设置
+- 默认不保存聊天图片 base64（只记 `image_count`），需要完整图片加 `--with-images`；`--write-json` 可额外输出 `latest.json`
 - 备用手动导出：后台「系统设置 → 存储管理 → 迁移备份 → 导出备份文件」（不含 AI 对话）
-- 选项：`query.js` 支持 `--file <路径>`、`--limit <n>`、`--keyword <词>`、`--json`；`pull.js` 支持 `--port <n>`、`--out <路径>`、`--launch`
+- 选项：`query.js` 支持 `--file <路径>`、`--limit <n>`、`--keyword <词>`、`--json`；`pull.js` 支持 `--port <n>`、`--out <路径>`、`--launch`、`--write-json`、`--with-images`
 
 ## 技术栈
 

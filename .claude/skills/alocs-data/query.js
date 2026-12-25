@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// ALOCS-1688 备份 JSON 查询工具（零依赖，Node 18+）
-// 数据来源：插件后台「系统设置 → 存储管理 → 迁移备份 → 导出备份文件」得到的 alocs-backup-*.json
+// ALOCS-1688 数据查询工具（零依赖；读 SQLite 需 Node 22+，读 JSON 支持 Node 18+）
+// 数据来源：pull.js 通过 CDP 拉取的 ~/.alocs-data/alocs.sqlite（或手动导出的 alocs-backup-*.json）
 //
 // 用法：
 //   node query.js stats
@@ -9,14 +9,16 @@
 //   node query.js search <关键词>
 //   node query.js products [关键词]
 //   node query.js chats <供应商名> [--keyword 关键词]
+//   node query.js ai-chats <供应商名>
 //   node query.js notes [关键词]
-// 通用选项：--file <备份文件路径>  --limit <数量>  --json
+//   node query.js sql "SELECT ..."
+// 通用选项：--file <数据文件路径>  --limit <数量>  --json
 
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 
-const HELP = `ALOCS-1688 备份查询工具
+const HELP = `ALOCS-1688 数据查询工具
 
 命令：
   stats                        数据总览（数量、Top 供应商/商品）
@@ -27,9 +29,10 @@ const HELP = `ALOCS-1688 备份查询工具
   chats <供应商> [--keyword x] 查看某供应商的聊天记录
   ai-chats <供应商>            查看某供应商的 AI 对话记录（来自 CDP 拉取的文件）
   notes [关键词]               所有备注（供应商备注 + 商品备注）
+  sql "SELECT ..."             直接对 SQLite 数据文件执行只读 SQL（输出 JSON）
 
 选项：
-  --file <path>     指定备份 JSON（默认自动找下载目录最新的 alocs-backup-*.json）
+  --file <path>     指定数据文件（默认优先 ~/.alocs-data/alocs.sqlite，其次 latest.json / 下载目录备份）
   --limit <n>       限制输出条数
   --keyword <词>    配合 chats 过滤聊天内容
   --json            输出 JSON（方便其他程序处理）
@@ -59,7 +62,9 @@ function findBackupFile(explicit) {
     throw new Error(`备份文件不存在：${explicit}`)
   }
   if (process.env.ALOCS_BACKUP && fs.existsSync(process.env.ALOCS_BACKUP)) return process.env.ALOCS_BACKUP
-  // skill 通过 CDP 拉取的固定文件（优先）
+  // skill 通过 CDP 拉取的固定文件（优先 SQLite，其次兼容旧 JSON）
+  const pulledDb = path.join(os.homedir(), '.alocs-data', 'alocs.sqlite')
+  if (fs.existsSync(pulledDb)) return pulledDb
   const pulled = path.join(os.homedir(), '.alocs-data', 'latest.json')
   if (fs.existsSync(pulled)) return pulled
   const dirs = [
@@ -90,6 +95,97 @@ function rows(data, name) {
   if (Array.isArray(v)) return v
   if (v && Array.isArray(v.rows)) return v.rows
   return []
+}
+
+function isSqliteFile(file) {
+  return /\.(sqlite|sqlite3|db)$/i.test(file)
+}
+
+function openSqlite(file, readOnly) {
+  // Node 22+ 内置 SQLite；屏蔽 ExperimentalWarning
+  const orig = process.emitWarning
+  process.emitWarning = function (warning, ...args) {
+    const msg = typeof warning === 'string' ? warning : (warning && warning.message) || ''
+    if (String(msg).includes('SQLite is an experimental feature')) return
+    return orig.call(process, warning, ...args)
+  }
+  let sqlite
+  try {
+    sqlite = require('node:sqlite')
+  } catch {
+    throw new Error('读取 SQLite 需要 Node 22+（当前 ' + process.version + '）；可改用 --file 指定手动导出的 JSON 备份')
+  } finally {
+    process.emitWarning = orig
+  }
+  return new sqlite.DatabaseSync(file, readOnly ? { readOnly: true } : undefined)
+}
+
+function parseJson(s, fallback) {
+  if (s === null || s === undefined || s === '') return fallback
+  try { return JSON.parse(s) } catch { return fallback }
+}
+
+// 从 SQLite 还原成与备份 JSON 相同的数据结构，后续查询命令无需区分数据源
+function loadSqliteData(file) {
+  const db = openSqlite(file, true)
+  try {
+    const all = (sql) => { try { return db.prepare(sql).all().map(r => Object.assign({}, r)) } catch { return [] } }
+    const meta = {}
+    for (const r of all('SELECT key, value FROM meta')) meta[r.key] = parseJson(r.value, r.value)
+    const products = all('SELECT * FROM products')
+    const suppliers = all('SELECT * FROM suppliers').map((r) => ({
+      ...parseJson(r.raw, {}),
+      name: r.name,
+      address: r.address ?? undefined,
+      memberId: r.member_id ?? undefined,
+      loginIds: parseJson(r.login_ids, []),
+      year: r.year ?? undefined,
+      archive_info: parseJson(r.archive_info, null),
+      profile_updated_at: r.profile_updated_at ?? undefined,
+      created_at: r.created_at ?? undefined,
+    }))
+    const comments = all('SELECT * FROM comments')
+    const views = all('SELECT * FROM view_records')
+    const appears = all('SELECT * FROM appear_records')
+    const chats = all('SELECT * FROM chat_messages').map((r) => {
+      const out = { ...r }
+      const imgs = parseJson(r.images, [])
+      out.images = Array.isArray(imgs) ? imgs : []
+      if (r.image_count !== null && r.image_count !== undefined) out.image_count = r.image_count
+      delete out.images_json
+      return out
+    })
+    const updates = all('SELECT * FROM updates')
+    const logs = all('SELECT * FROM operation_logs')
+    const profile = all('SELECT * FROM profile')
+    const snapshots = all('SELECT data FROM remote_snapshot').map(r => parseJson(r.data, null)).filter(Boolean)
+    const aiChats = {}
+    for (const r of all('SELECT * FROM ai_supplier_chats ORDER BY supplier_name, idx')) {
+      if (!aiChats[r.supplier_name]) aiChats[r.supplier_name] = []
+      aiChats[r.supplier_name].push({ id: r.id, role: r.role, text: r.text, at: r.at })
+    }
+    return {
+      _meta: meta,
+      profile: { rows: profile },
+      products: { rows: products },
+      suppliers: { rows: suppliers },
+      comments: { rows: comments },
+      view_records: { rows: views },
+      appear_records: { rows: appears },
+      chat_messages: { rows: chats },
+      updates: { rows: updates },
+      operation_logs: { rows: logs },
+      remote_snapshot: { rows: snapshots },
+      ai_supplier_chats: aiChats,
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function loadData(file) {
+  if (isSqliteFile(file)) return loadSqliteData(file)
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
 function stripHtml(s) {
@@ -305,7 +401,7 @@ function matchTerms(text, terms) {
 
 function chatLine(m) {
   const who = m.sender === 'me' ? '我' : (m.nick ? `对方(${m.nick})` : '对方')
-  const text = m.text ? truncate(m.text, 500) : ((m.images || []).length ? '[图片]' : '')
+  const text = m.text ? truncate(m.text, 500) : ((m.image_count || (m.images || []).length) ? '[图片]' : '')
   return `[${fmtTime(m.ts)}] ${who}：${text}`
 }
 
@@ -576,11 +672,26 @@ function main() {
   }
   const cmd = positional[0]
   const file = findBackupFile(opts.file)
+  if (cmd === 'sql') {
+    const q = positional.slice(1).join(' ').trim()
+    if (!q) throw new Error('用法：sql "SELECT ..."')
+    if (!isSqliteFile(file)) {
+      throw new Error('当前数据文件不是 SQLite：请先运行 pull.js 生成 ~/.alocs-data/alocs.sqlite，或用 --file 指定 .sqlite 文件')
+    }
+    const db = openSqlite(file, true)
+    try {
+      const result = db.prepare(q).all().map(r => Object.assign({}, r))
+      console.log(JSON.stringify(result, null, 2))
+    } finally {
+      db.close()
+    }
+    return
+  }
   let data
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    data = loadData(file)
   } catch (e) {
-    throw new Error(`备份文件解析失败：${file}\n${e.message}`)
+    throw new Error(`数据文件解析失败：${file}\n${e.message}`)
   }
   if (data?._meta?.app && data._meta.app !== 'ALOCS-1688-standalone') {
     throw new Error('不是有效的 ALOCS 单机版备份文件（_meta.app 不匹配）')
