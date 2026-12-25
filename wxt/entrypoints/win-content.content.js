@@ -6,6 +6,7 @@ import 'element-plus/dist/index.css'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import router from '../entrypoints/win/router.js'
 import App from '../entrypoints/win/App.vue'
+import { isPageBlocked } from '../utils/blockedUrls.js'
 
 // 净化链接：去掉 query/hash，并在页面右侧注入"复制干净链接"悬浮按钮
 async function setupCleanUrl() {
@@ -71,6 +72,14 @@ function showToast(text) {
 export default defineContentScript({
   matches: ['*://detail.1688.com/offer/*'],
   async main(ctx) {
+    try {
+      if (await isPageBlocked()) {
+        console.log('[win] 页面命中屏蔽规则，跳过注入:', location.href)
+        return
+      }
+    } catch (e) {
+      console.warn('[win] 读取屏蔽 URL 设置失败:', e)
+    }
     try {
       const stored = await browser.storage.local.get('appSettings')
       if (stored.appSettings?.enableCleanUrl !== false) {

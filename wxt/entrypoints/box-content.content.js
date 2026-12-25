@@ -9,6 +9,7 @@ import { api as dataApi } from '../utils/dataClient.js'
 import { setupIm } from '../entrypoints/im/inject.js'
 import FactoryNoteCard from '../entrypoints/box/components/FactoryNoteCard.vue'
 import { DEFAULT_ADAPT_RULES, loadAdaptRules } from '../utils/adaptRules.js'
+import { isPageBlocked } from '../utils/blockedUrls.js'
 
 // ── 页面适配规则（默认内置，可由设置页热更新；每轮 renderAll 从 storage 重读）──
 const listRules = JSON.parse(JSON.stringify(DEFAULT_ADAPT_RULES))
@@ -68,9 +69,19 @@ export default defineContentScript({
   //   其余 *.1688.com 子域名    → 供应商店铺页：读取 box-scan.content.js（主世界）标记的卡片
   matches: ['*://*.1688.com/*'],
 
-  main() {
+  async main() {
     const host = location.hostname
     console.log(`[box] content script 启动 — host: ${host}, path: ${location.pathname}`)
+    // 屏蔽页面 URL（内置 cart.1688.com + 设置页自定义）：命中后整页不注入任何 UI
+    try {
+      if (await isPageBlocked()) {
+        console.log('[box] 页面命中屏蔽规则，跳过注入:', location.href)
+        document.documentElement.dataset.alocsBlocked = '1'
+        return
+      }
+    } catch (e) {
+      console.warn('[box] 读取屏蔽 URL 设置失败:', e)
+    }
     // 未处理 Promise rejection 探针：fire-and-forget 调用（requestBatch 等）的静默失败全在这里现形
     try {
       window.addEventListener('unhandledrejection', e => {

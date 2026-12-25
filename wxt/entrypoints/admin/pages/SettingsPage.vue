@@ -13,6 +13,7 @@ import {
   disconnect, saveRemoteConfig, SYNC_INTERVALS,
 } from '@/utils/remoteClient.js'
 import { loadAdaptRules, normalizeAdaptRules, DEFAULT_ADAPT_RULES_URL } from '@/utils/adaptRules.js'
+import { DEFAULT_BLOCKED_URLS } from '@/utils/blockedUrls.js'
 
 const appStore = useAppStore()
 
@@ -486,6 +487,7 @@ onMounted(async () => {
   loadStorage()
   await refreshRemote()
   await refreshAdaptRules()
+  await refreshBlockedUrls()
   // 未连接且昵称为空时，用个人资料昵称预填
   if (!connected.value && !nicknameInput.value) {
     const p = await getProfile()
@@ -594,6 +596,45 @@ async function resetAdaptRules() {
   await browser.storage.local.remove('adaptRules')
   await refreshAdaptRules()
   ElMessage.success('已恢复内置规则')
+}
+
+// ── 屏蔽页面 URL（命中后该页面不注入插件 UI；内置默认 + 自定义）──
+const blockedUrlsText = ref('')
+const blockedSaving = ref(false)
+const blockedDefaults = DEFAULT_BLOCKED_URLS
+
+async function refreshBlockedUrls() {
+  const { blockedUrls } = await browser.storage.local.get('blockedUrls')
+  blockedUrlsText.value = Array.isArray(blockedUrls) ? blockedUrls.join('\n') : ''
+}
+
+function parseBlockedUrls(text) {
+  const out = []
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const s = line.trim()
+    if (!s || s.startsWith('#') || out.includes(s)) continue
+    out.push(s)
+  }
+  return out
+}
+
+async function saveBlockedUrls() {
+  const list = parseBlockedUrls(blockedUrlsText.value)
+  blockedSaving.value = true
+  try {
+    if (list.length) await browser.storage.local.set({ blockedUrls: list })
+    else await browser.storage.local.remove('blockedUrls')
+    blockedUrlsText.value = list.join('\n')
+    ElMessage.success('屏蔽规则已保存，刷新对应 1688 页面后生效')
+  } finally {
+    blockedSaving.value = false
+  }
+}
+
+async function resetBlockedUrls() {
+  await browser.storage.local.remove('blockedUrls')
+  blockedUrlsText.value = ''
+  ElMessage.success('已清空自定义屏蔽，仅保留内置默认屏蔽')
 }
 
 // ── 所有设置修改后自动保存（无防抖，立即落盘）──
@@ -878,6 +919,33 @@ async function autoSave() {
         <el-form-item label="净化详情页链接">
           <el-switch v-model="pageSwitches.enableCleanUrl" active-text="开启" inactive-text="关闭" @change="autoSave" />
           <div class="switch-desc">进入详情页自动去掉链接后缀参数，页面右侧出现悬浮按钮可一键复制干净链接</div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- 屏蔽页面 URL：命中后整页不注入插件 UI -->
+    <el-card style="margin-bottom:16px">
+      <template #header>屏蔽页面 URL（命中后该页面不显示插件内容）</template>
+      <el-form label-width="110px">
+        <el-form-item label="内置默认">
+          <el-tag v-for="u in blockedDefaults" :key="u" size="small" type="info" style="margin-right:6px">{{ u }}</el-tag>
+          <div class="switch-desc">购物车页等默认不注入任何插件内容；下面的自定义规则在其基础上追加</div>
+        </el-form-item>
+        <el-form-item label="自定义规则">
+          <el-input
+            v-model="blockedUrlsText"
+            type="textarea"
+            :rows="4"
+            spellcheck="false"
+            placeholder="每行一条，例如：&#10;cart.1688.com&#10;www.1688.com/page/offerlist.htm&#10;*://*.1688.com/company/*"
+          />
+          <div class="switch-desc">
+            每行一条，支持：域名（cart.1688.com）、域名+路径（www.1688.com/page/xxx.htm）、通配符（*://*.1688.com/cart*）；# 开头为注释。保存后刷新对应 1688 页面生效（页面脚本启动时读取）。
+          </div>
+        </el-form-item>
+        <el-form-item label="操作">
+          <el-button type="primary" :loading="blockedSaving" @click="saveBlockedUrls">保存屏蔽规则</el-button>
+          <el-button text type="danger" @click="resetBlockedUrls">清空自定义</el-button>
         </el-form-item>
       </el-form>
     </el-card>

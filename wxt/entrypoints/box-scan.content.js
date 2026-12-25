@@ -9,6 +9,8 @@
 //   1) 任意元素沿 React fiber(.return) 向上找 memoizedProps.data.id 为 9~15 位数字 → 商品数据组件
 //   2) 从该 fiber 向下 DFS 子树，第一个「宿主 fiber(tag=5) + onClick + DIV stateNode」= 卡片根元素
 
+import { DEFAULT_BLOCKED_URLS, matchBlockedUrl } from '../utils/blockedUrls.js'
+
 const LIST_HOSTS = ['s.1688.com', 'search.1688.com', 'www.1688.com']
 const DETAIL_HOST = 'detail.1688.com'
 const MARK_ATTR = 'data-alocs-offer-id'
@@ -84,6 +86,14 @@ export default defineContentScript({
   world: 'MAIN',
   main() {
     const host = location.hostname
+    // 主世界读不到 storage：内置默认规则直接判断；自定义屏蔽由隔离世界脚本写入 data-alocs-blocked 通知
+    const isBlockedNow = () =>
+      document.documentElement.dataset.alocsBlocked === '1' ||
+      matchBlockedUrl(location.href, DEFAULT_BLOCKED_URLS)
+    if (isBlockedNow()) {
+      console.log('[box:scan] 页面命中屏蔽规则，跳过扫描:', location.href)
+      return
+    }
     // 备注区防跳转守卫：全站常驻（不按路径/主机判断），只在事件落在备注区时生效
     installNoteGuard()
 
@@ -180,6 +190,7 @@ export default defineContentScript({
     let scanCount = 0
 
     function scan() {
+      if (isBlockedNow()) return
       scanCount++
       let divs = 0
       let fibers = 0
