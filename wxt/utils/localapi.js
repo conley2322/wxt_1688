@@ -6,6 +6,7 @@ import { db, uid, getProfile, saveProfile, storageInfo, getQuotaMB, setQuotaMB, 
 import { stripHtml, joinSearch, countFactoryFields, matchSearch } from './factoryInfo.js'
 import { filterChatForAi, classifyChat, formatChatTranscript } from './chatFilter.js'
 import { retrieveSuppliers, invalidateAiIndex } from './aiSearch.js'
+import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUpdates.js'
 
 const DAY = 86400000
 
@@ -1855,10 +1856,12 @@ async function route(path, method, body, query) {
 
   // ── 更新日志 ──
   if (path === '/api/v1/updates' && method === 'GET') {
+    // 先尝试拉取远程更新日志（6 小时节流，3 秒超时，失败静默用缓存/内置）
+    try { await refreshBuiltinUpdatesFromRemote() } catch (e) { console.warn('[updates] 远程更新日志检查失败:', e.message) }
     const list = await db.all('updates')
     // 合并内置公告：用户已发布同版本号时内置版不重复展示
     const userVersions = new Set(list.map(u => u.version))
-    const builtin = BUILTIN_UPDATES.filter(u => !userVersions.has(u.version))
+    const builtin = (await loadBuiltinUpdates()).filter(u => !userVersions.has(u.version))
     return ok([...list, ...builtin].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)))
   }
   if (path === '/api/v1/updates' && method === 'POST') {
@@ -1914,144 +1917,6 @@ function hasCommentContent(html) {
   const text = String(html).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim()
   return !!text || /<img[^>]+src=/.test(html)
 }
-
-// 内置版本更新公告（与用户在 UpdateEditor 中手动发布的记录合并展示）
-const BUILTIN_UPDATES = [
-  {
-    id: 'builtin-1.2.2', version: '1.2.2', title: 'AI 分析 / 供应商对话 / 客服 AI 页签 + 聊天记录修复', status: 'published',
-    created_at: '2026-11-08T06:40:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>【新增了什么】管理后台顶层「AI 分析」：「整体分析」把供应商、商品、浏览、聊天与噪音过滤结果汇总成结论/要点/风险/下一步；「定向检索」先用本地 BM25 从档案、备注、商品标题和聊天记录召回片段，只把命中片段交给模型，可选硅基流动 Rerank 重排</li>'
-      + '<li>【新增了什么】供应商 AI 对话：后台「我的货源 · AI」与客服页第 5 个页签「AI」共用同一段多轮对话，本机持久化，两边实时同步；支持快捷问题、停止生成、失败重试、复制与清空</li>'
-      + '<li>【新增了什么】AI 接口用户自带 Key：预设商汤日日新 / OpenAI / DeepSeek / 自定义，Key 只存本机 `storage.local`，不上传；Rerank 单独配置、默认关闭</li>'
-      + '<li>【新增了什么】聊天噪音过滤：系统提示、自动回复、寒暄、短句、重复消息只在分析与展示时过滤，原始记录完整保留</li>'
-      + '<li>【新增了什么】1688 页面加载提示改用 Element Plus 通知：单行紧凑卡片，显示「已加载 N 个商品数据（本页/本店 M 个商品）」，几秒后自动消失，多条向下排队</li>'
-      + '<li>【修复了什么】客服 AI 显示聊天 0 条、误判供应商没回复：供应商名归一化 + 登录 ID/别名双向匹配，聊天按会话归并；会话名不精确时反查供应商库兜底</li>'
-      + '<li>【修复了什么】「没有」「可以」这类两字中文答复不再被当噪音过滤，AI 能看到对方真实回应</li>'
-      + '<li>【修复了什么】商汤思考模式耗尽输出导致空正文：默认关闭 thinking，模型不接受时自动去掉参数；空正文时自动调大 max_tokens 重试</li>'
-      + '<li>【修复了什么】供应商问答改为只读聊天记录：先给一句话结论，再列事实与下一步动作；只有明确询问工厂/规模/认证等信息时才附档案</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-1.2.1', version: '1.2.1', title: '修复筛选：结果与计数一致，剔除无内容选项', status: 'published',
-    created_at: '2026-11-07T14:50:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>【修复了什么】筛选结果不匹配：勾选「经销批发（1）」后列表仍出现大量无关供应商——原因是仅聊天记录（无货源数据）的供应商绕过了筛选条件。现在所有条目统一参与筛选，勾选后面板数字和列表数量完全一致</li>'
-      + '<li>【修复了什么】无内容选项不再显示：筛选选项改为级联计数——每个选项的数字都基于「通过搜索 + 其他维度已选条件」的真实条目统计，数量为 0 的选项自动消失，没有区分度的维度不再塞入面板</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-1.2.0', version: '1.2.0', title: '供应商工厂信息：后台新增页签 + 全字段搜索筛选', status: 'published',
-    created_at: '2026-11-07T14:20:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>【新增了什么】管理后台「我的货源」右栏新增「工厂信息」页签：把旺旺「档案」里自动保存的工厂信息按 基础信息 / 工厂实力 / 服务指标 分组展示（经营模式、交易方式、成立日期、主营信息、厂房面积、员工人数、生产档期、加工定制、认证信息、货描相符、响应速度、发货速度、回头率…），并显示登录 ID 与档案更新时间</li>'
-      + '<li>【新增了什么】客服页「信息」页同样按上述分组展示，且优先读取本地已保存的档案——不必每次切会话都重新点一遍原生「档案」Tab</li>'
-      + '<li>【新增了什么】搜索范围扩展：供应商名、登录 ID、工厂信息全部字段、工厂备注、商品标题、商品备注，一处输入全覆盖</li>'
-      + '<li>【新增了什么】左栏新增筛选：经营模式、交易方式、认证信息、厂房面积档、员工人数档、有无工厂信息，可多选叠加，选项由当前数据自动生成</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-1.1.1', version: '1.1.1', title: '修复客服页信息页图表宽度异常', status: 'published',
-    created_at: '2026-11-07T20:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>【修复了什么】客服页「信息」页图表在页签隐藏/切回后宽度异常：切到 聊天/商品/备注 再切回「信息」时，分布流量时段、星期×小时热力图等图表框被压窄。改为图表组件内置 ResizeObserver 按真实宽度重绘，不再依赖外部尺寸计算</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-1.1.0', version: '1.1.0', title: '旺旺客服页「备注」面板 + 聊天实时采集 + 数据展示', status: 'published',
-    created_at: '2026-11-07T18:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>【用了什么】旺旺客服页右侧新增「备注」面板（自动排到原生 Tab 首位并默认打开）：左侧导航 备注/聊天/商品/信息，可拖拽排序、初始页跟随第一位</li>'
-      + '<li>【用了什么】供应商自动识别：自动读取旺旺「档案」的真实店铺公司名（档案永远优先，自动覆盖错误绑定），供应商名与店铺名始终对齐</li>'
-      + '<li>【新增了什么】聊天记录实时采集入库：面板关着也采集、永久保存，商品卡片消息自动转可点击超链接（跳转商品详情页）</li>'
-      + '<li>【新增了什么】快捷话术：聊天页顶部固定显示、点击自动填入输入框（增删在管理后台「系统设置」）</li>'
-      + '<li>【新增了什么】数据展示：信息页/后台新增 数据概览——统计卡、30 天趋势、浏览时段分布、星期×小时热力图、浏览时间轴；商品行显示最近浏览时间</li>'
-      + '<li>【新增了什么】备注小红点：备注有内容且当前不在备注页时，左栏「备注」图标亮红点提示（备注在首位默认渲染时不提示）</li>'
-      + '<li>【修复了什么】供应商备注自动保存从未真正落库（接口路由截胡）；供应商名与店铺名错绑；后台聊天记录按真实供应商名显示；后台页签初始渲染跟随拖拽顺序</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.4.2', version: '0.4.2', title: '浏览时间轴与同步方式设置', status: 'published',
-    created_at: '2026-09-27T15:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>数据页新增「浏览时间轴」：谁在什么时候浏览了商品一目了然，旧在上、新在下，滚到底部自动刷新</li>'
-      + '<li>同步方式可设置：自动同步（间隔可选 1/3/5/10/15 分钟）或仅手动，修改立即生效</li>'
-      + '<li>修复团队成员笔记内容贴边的问题，已加左间距与编辑器对齐</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.4.1', version: '0.4.1', title: '修复跨电脑评论不显示', status: 'published',
-    created_at: '2026-09-27T12:30:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>修复另一台电脑发表的商品/供应商评论在本机不显示的问题：远程评论时间为时间戳，排序时误用字符串方法导致接口报错</li>'
-      + '<li>列表卡片的团队留言与他人计数同步恢复正常</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.4.0', version: '0.4.0', title: '多人共享版上线', status: 'published',
-    created_at: '2026-09-28T10:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>新增多人共享模式：设置页填写服务器地址与昵称即可连接，不填仍为单机模式</li>'
-      + '<li>同意「共享我的数据」后，笔记与浏览流水上传服务器，每 5 分钟自动同步，也可手动同步</li>'
-      + '<li>三个展示开关：是否显示他人笔记、是否显示他人浏览数量、是否在列表页显示，随心控制</li>'
-      + '<li>商品/供应商详情页可查看团队成员笔记，数据页趋势图叠加他人曲线</li>'
-      + '<li>列表卡片新增「跳转商品」链接，没有链接的商品也能一键打开详情页</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.3.2', version: '0.3.2', title: '商品行新增一键跳转', status: 'published',
-    created_at: '2026-09-27T15:00:00.000Z', created_by: 'Conley',
-    content: '<ul><li>「我的货源」商品行新增「跳转商品」按钮，点击直接打开 1688 详情页，无链接的商品也能凭商品编号跳转</li></ul>',
-  },
-  {
-    id: 'builtin-0.3.1', version: '0.3.1', title: '货源页改为左右分栏布局', status: 'published',
-    created_at: '2026-09-27T14:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>「我的货源」改为左右分栏：左侧供应商列表（有笔记自动置顶），点击后右侧以行列表展示该供应商的全部商品</li>'
-      + '<li>商品不再使用网格方框，每行展示图片、标题、笔记摘要、出现与浏览次数，信息一眼看清</li>'
-      + '<li>点击商品从右侧滑出详情面板：评论、浏览/出现次数、每日记录与浏览时间线</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.3.0', version: '0.3.0', title: '我的货源合并页 · 删除与批量管理', status: 'published',
-    created_at: '2026-09-27T12:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>商品管理与供应商管理合并为「我的货源」：以供应商分组、手风琴展开，有笔记的供应商和商品自动置顶，不用再翻页查找</li>'
-      + '<li>新增单个删除与批量管理：商品、供应商均可删除，关联的浏览记录、出现记录、笔记连带清除（删除前二次确认）</li>'
-      + '<li>商品详情抽屉：出现/浏览/笔记总数、首次与最近浏览时间、近 30 天每日记录、每次浏览的精确时间线一目了然</li>'
-      + '<li>列表卡片图表优化为上下双图（出现面积趋势 + 浏览时间柱），固定近 30 天，去除被遮挡的悬浮切换条</li>'
-      + '<li>下线已失效的「box1 图表样式」设置项</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.2.2', version: '0.2.2', title: '链接净化 · 自动保存笔记 · 数据统计页', status: 'published',
-    created_at: '2026-09-27T00:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>新增「净化详情页链接」：进入商品详情页自动去除链接后缀参数，页面右侧出现悬浮按钮，一键复制干净链接（可在设置中开关）</li>'
-      + '<li>商品/供应商评论改为「自动保存笔记」：打开即编辑，停顿自动保存，再次进入自动恢复，清空内容即自动删除</li>'
-      + '<li>新增「数据」页：出现/浏览趋势折线图（支持 7/14/30 天切换）、24 小时浏览时段分布、同店已看商品等统计</li>'
-      + '<li>优化商品管理、供应商管理布局：顶部统计卡片可直接点击筛选，已看/有笔记状态一目了然</li>'
-      + '<li>整体下线标签功能；精简评论工具栏为加粗、斜体、插入图片、全屏</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.2.1', version: '0.2.1', title: '弹窗显示优化', status: 'published',
-    created_at: '2026-09-16T00:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>修复工具栏弹窗尺寸写死导致大片空白的问题，窗口随内容自适应</li>'
-      + '<li>优化弹窗在 1688 各页面下的显示效果</li>'
-      + '</ul>',
-  },
-  {
-    id: 'builtin-0.2.0', version: '0.2.0', title: '单机版发布', status: 'published',
-    created_at: '2026-09-10T00:00:00.000Z', created_by: 'Conley',
-    content: '<ul>'
-      + '<li>单机版发布：全部数据保存在浏览器本地（IndexedDB），无需登录、无需服务器</li>'
-      + '<li>支持商品评论、供应商评论、商品浏览与列表出现记录</li>'
-      + '<li>支持数据导出备份与导入迁移</li>'
-      + '</ul>',
-  },
-]
 
 /**
  * 统一入口：解析 path 上的 query，分发给路由
