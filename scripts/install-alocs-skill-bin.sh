@@ -17,7 +17,7 @@ esac
 
 for name in pull query; do
   echo "下载 alocs-${name} (${SUFFIX}) ..."
-  curl -fL --retry 3 --retry-delay 2 -o "$BIN_DIR/alocs-${name}" "${BASE}/alocs-${name}-${SUFFIX}"
+  curl -fL --retry 5 --retry-delay 2 --retry-all-errors -C - -o "$BIN_DIR/alocs-${name}" "${BASE}/alocs-${name}-${SUFFIX}"
   chmod +x "$BIN_DIR/alocs-${name}"
 done
 

@@ -19,7 +19,7 @@ const STORE_NAMES = [
 
 const HELP = `ALOCS-1688 Skill 拉取脚本（CDP）
 
-从正在运行的 QQ 浏览器里读取插件数据（IndexedDB + AI 对话），保存为本地 JSON。
+从正在运行的 QQ 浏览器里读取插件数据（IndexedDB + AI 对话），保存为本地 SQLite（~/.alocs-data/alocs.sqlite）。
 
 用法：
   node pull.js [选项]

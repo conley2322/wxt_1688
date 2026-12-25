@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 foreach ($name in @("pull", "query")) {
   $out = Join-Path $BinDir "alocs-$name.exe"
   Write-Host "下载 alocs-$name.exe ..."
-  & curl.exe -fL --retry 3 --retry-delay 2 -o $out "$Base/alocs-$name-windows-x64.exe"
+  & curl.exe -fL --retry 5 --retry-delay 2 --retry-all-errors -C - -o $out "$Base/alocs-$name-windows-x64.exe"
   if ($LASTEXITCODE -ne 0) { throw "下载 alocs-$name 失败" }
 }
 
