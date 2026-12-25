@@ -8,14 +8,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { spawn, execFileSync } = require('node:child_process')
 
-// Node 22+ 内置 SQLite（屏蔽 ExperimentalWarning）
-const origEmitWarning = process.emitWarning
-process.emitWarning = function (warning, ...args) {
-  const msg = typeof warning === 'string' ? warning : (warning && warning.message) || ''
-  if (String(msg).includes('SQLite is an experimental feature')) return
-  return origEmitWarning.call(process, warning, ...args)
-}
-const { DatabaseSync } = require('node:sqlite')
+const { openSqlite } = require('./sqlite.js')
 
 const DEFAULT_PORT = 9222
 const DEFAULT_EXT_ID = 'omlkcfhmicbbekplnfclgnpldachonoo'
@@ -43,7 +36,8 @@ const HELP = `ALOCS-1688 Skill 拉取脚本（CDP）
 
 前提：
   QQ 浏览器需带 --remote-debugging-port=9222 启动（见 SKILL.md）
-  示例：open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=9222
+  macOS：open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=9222
+  Windows：scripts\\start-qqbrowser-debug.bat（或 QQBrowser.exe --remote-debugging-port=9222）
 `
 
 function parseArgs(argv) {
@@ -79,6 +73,10 @@ async function getJSON(url, timeoutMs = 3000) {
 
 function isQQBrowserRunning() {
   try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq QQBrowser.exe'], { encoding: 'utf8' })
+      return /QQBrowser\.exe/i.test(out)
+    }
     execFileSync('pgrep', ['-x', 'QQBrowser'], { stdio: 'ignore' })
     return true
   } catch {
@@ -86,14 +84,45 @@ function isQQBrowserRunning() {
   }
 }
 
+function findQQBrowserExe() {
+  if (process.platform !== 'win32') return ''
+  const pf = process.env.PROGRAMFILES || 'C:\\Program Files'
+  const pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'
+  const local = process.env.LOCALAPPDATA || ''
+  const candidates = [
+    path.join(pf, 'Tencent', 'QQBrowser', 'QQBrowser.exe'),
+    path.join(pf86, 'Tencent', 'QQBrowser', 'QQBrowser.exe'),
+    path.join(pf86, 'Tencent', 'QQBrowser', 'Application', 'QQBrowser.exe'),
+    local && path.join(local, 'Tencent', 'QQBrowser', 'Application', 'QQBrowser.exe'),
+    local && path.join(local, 'Tencent', 'QQBrowser', 'QQBrowser.exe'),
+  ].filter(Boolean)
+  return candidates.find(p => fs.existsSync(p)) || ''
+}
+
+function launchQQBrowser(port) {
+  const args = [`--remote-debugging-port=${port}`, '--restore-last-session']
+  if (process.platform === 'win32') {
+    const exe = findQQBrowserExe()
+    if (!exe) throw new Error(`未找到 QQBrowser.exe，请手动以 --remote-debugging-port=${port} 启动 QQ 浏览器（或运行 scripts/start-qqbrowser-debug.bat）`)
+    const child = spawn(exe, args, { detached: true, stdio: 'ignore' })
+    child.unref()
+    return
+  }
+  if (process.platform === 'darwin') {
+    const child = spawn('open', [
+      '-na', '/Applications/QQBrowser.app',
+      '--args', ...args,
+    ], { detached: true, stdio: 'ignore' })
+    child.unref()
+    return
+  }
+  throw new Error(`当前系统不支持自动启动 QQ 浏览器，请手动加 --remote-debugging-port=${port} 启动`)
+}
+
 // 浏览器没开时自动以调试端口启动（已在运行但没开端口时返回 null）
 async function tryLaunchBrowser(port) {
   if (isQQBrowserRunning()) return null
-  const child = spawn('open', [
-    '-na', '/Applications/QQBrowser.app',
-    '--args', `--remote-debugging-port=${port}`,
-  ], { detached: true, stdio: 'ignore' })
-  child.unref()
+  launchQQBrowser(port)
   const deadline = Date.now() + 25000
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 500))
@@ -200,7 +229,7 @@ function writeSqlite(dbPath, data, meta, aiChats, withImages) {
   for (const p of [tmpPath, tmpPath + '-journal', tmpPath + '-wal', tmpPath + '-shm']) {
     try { fs.unlinkSync(p) } catch { /* ignore */ }
   }
-  const db = new DatabaseSync(tmpPath)
+  const db = openSqlite(tmpPath, false)
   try {
     db.exec(`
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -297,12 +326,15 @@ async function main() {
     if (opts.launch) version = await tryLaunchBrowser(port)
     if (!version) {
       const running = isQQBrowserRunning()
+      const manualCmd = process.platform === 'win32'
+        ? 'scripts\\start-qqbrowser-debug.bat'
+        : `open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=${port}`
       throw new Error(
         `无法连接 QQ 浏览器调试端口 ${port}。` +
         (running
           ? 'QQ 浏览器正在运行但没有开启调试端口：请先退出 QQ 浏览器，再用调试启动器/命令重新打开（见 SKILL.md「启动方式」）。'
           : 'QQ 浏览器未运行：可用 --launch 自动启动，或手动执行：') +
-        (running ? '' : `\n  open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=${port}`)
+        (running ? '' : `\n  ${manualCmd}`)
       )
     }
   }

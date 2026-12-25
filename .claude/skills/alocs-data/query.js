@@ -101,24 +101,7 @@ function isSqliteFile(file) {
   return /\.(sqlite|sqlite3|db)$/i.test(file)
 }
 
-function openSqlite(file, readOnly) {
-  // Node 22+ 内置 SQLite；屏蔽 ExperimentalWarning
-  const orig = process.emitWarning
-  process.emitWarning = function (warning, ...args) {
-    const msg = typeof warning === 'string' ? warning : (warning && warning.message) || ''
-    if (String(msg).includes('SQLite is an experimental feature')) return
-    return orig.call(process, warning, ...args)
-  }
-  let sqlite
-  try {
-    sqlite = require('node:sqlite')
-  } catch {
-    throw new Error('读取 SQLite 需要 Node 22+（当前 ' + process.version + '）；可改用 --file 指定手动导出的 JSON 备份')
-  } finally {
-    process.emitWarning = orig
-  }
-  return new sqlite.DatabaseSync(file, readOnly ? { readOnly: true } : undefined)
-}
+const { openSqlite } = require('./sqlite.js')
 
 function parseJson(s, fallback) {
   if (s === null || s === undefined || s === '') return fallback

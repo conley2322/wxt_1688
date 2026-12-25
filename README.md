@@ -91,8 +91,14 @@
 2. 拉取数据（不需要人工点导出）：
 
 ```bash
-node .claude/skills/alocs-data/pull.js           # 实时拉取写入 ~/.alocs-data/alocs.sqlite（SQLite，约 2MB）
-node .claude/skills/alocs-data/pull.js --launch  # 浏览器没开时自动带调试端口启动再拉取（适合定时任务）
+# 免安装 Node 的独立二进制（macOS / Windows 均可，推荐）
+bash scripts/install-alocs-skill-bin.sh                # macOS 首次安装到 ~/.alocs-data/bin
+powershell -ExecutionPolicy Bypass -File scripts\install-alocs-skill-bin.ps1  # Windows
+~/.alocs-data/bin/alocs-pull --launch                  # 拉取（浏览器没开时自动带调试端口启动）
+~/.alocs-data/bin/alocs-query stats                    # 查询
+
+# 或者本机有 Node 22+ 时直接运行源码
+node .claude/skills/alocs-data/pull.js --launch
 ```
 
 3. 支持 Skill 的 AI 会自动发现 `.claude/skills/alocs-data`；也可以直接运行零依赖查询脚本（读 SQLite 需 Node 22+，读 JSON 支持 Node 18+；默认读 `~/.alocs-data/alocs.sqlite`，也兼容手动导出的备份）：
