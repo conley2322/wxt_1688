@@ -1,26 +1,56 @@
 ---
 name: alocs-data
-description: 查询 ALOCS-1688 单机版浏览器插件导出的备份数据（供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录）。当用户询问自己的 1688 采购数据、供应商情况、报价/交期/起订量、历史聊天、浏览统计时使用。
+description: 拉取并查询 ALOCS-1688 单机版浏览器插件的本地数据（供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录、AI 对话）。当用户询问自己的 1688 采购数据、供应商情况、报价/交期/起订量、历史聊天、浏览统计，或要求每天定时同步插件数据时使用。
 ---
 
-# ALOCS-1688 数据查询
+# ALOCS-1688 数据拉取与查询
 
-查询 ALOCS-1688 单机版插件导出的本地备份 JSON，**只读、纯本地，不联网**。
+数据保存在 QQ 浏览器扩展的 IndexedDB 里（`chrome-extension://omlkcfhmicbbekplfnclgnpldachonoo`）。
+本 Skill 通过 **Chrome DevTools Protocol (CDP)** 直接从运行中的 QQ 浏览器拉取数据，落盘为本地 JSON 后查询，全程本地、只读、不联网上传。
 
-## 数据从哪来
+## 拉取数据（不需要人工点导出）
 
-数据保存在 QQ 浏览器扩展的 IndexedDB 里，外部程序不直接读；先在插件后台导出快照：
+前提：**QQ 浏览器以远程调试端口 9222 启动**，且插件已启用。
 
-1. 打开插件后台「管理页面」→「系统设置」→「存储管理」→「迁移备份」
-2. 点 **导出备份文件**，浏览器下载 `alocs-backup-YYYY-MM-DD.json`（默认在 `~/Downloads`）
-3. 数据有更新时重新导出一次即可（备份是导出时的快照）
+```bash
+# 从 QQ 浏览器实时拉取，写入 ~/.alocs-data/latest.json（同时按天归档）
+node .claude/skills/alocs-data/pull.js
 
-> 备份包含：供应商档案、商品、备注（供应商备注/商品备注）、浏览记录、出现记录、旺旺聊天记录、更新日志、操作日志。
-> 不包含：AI 对话记录（`aiSupplierChats`）、AI 接口 Key、页面设置。
+# 浏览器没开时自动以调试端口启动再拉取（适合定时任务）
+node .claude/skills/alocs-data/pull.js --launch
+```
 
-## 查询工具
+输出文件：
 
-脚本：`.claude/skills/alocs-data/query.js`（Node 18+，零依赖），默认自动查找 `~/Downloads` 下最新的 `alocs-backup-*.json`。
+- `~/.alocs-data/latest.json`：最新数据（`query.js` 默认优先读它）
+- `~/.alocs-data/alocs-backup-YYYY-MM-DD.json`：按天归档
+
+拉取内容：`products`、`view_records`、`appear_records`、`suppliers`、`comments`（备注）、`chat_messages`、`updates`、`operation_logs`、`profile`、`remote_snapshot`，外加 `ai_supplier_chats`（供应商 AI 对话）。
+不包含：AI 接口 Key、Rerank Key、页面设置（不会读取导出）。
+
+### 启动方式（QQ 浏览器带调试端口）
+
+任选其一：
+
+1. 双击仓库脚本 `scripts/start-qqbrowser-debug.command`（或把它做成 App 放 Dock：本机已生成 `~/Applications/启动QQ浏览器（调试端口）.app`）
+2. 终端命令（先退出正在运行的 QQ 浏览器）：
+   ```bash
+   open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=9222 --restore-last-session
+   ```
+
+注意：
+
+- 如果 QQ 浏览器已在运行但没带调试端口，`pull.js` 会报错提示先退出再用上面的方式重开
+- 调试端口只监听本机 `127.0.0.1:9222`；可用 `--port` 或环境变量 `ALOCS_CDP_PORT` 改端口
+- 每天定时任务的推荐流程：先 `pull.js --launch`，再 `query.js ...`
+
+### 备用：手动导出备份
+
+如果无法带调试端口启动，也可在插件后台「系统设置 → 存储管理 → 迁移备份 → 导出备份文件」，得到 `alocs-backup-*.json`（默认在 `~/Downloads`），`query.js` 会自动查找；但手动导出的备份**不含 AI 对话**。
+
+## 查询命令
+
+脚本：`.claude/skills/alocs-data/query.js`（Node 18+，零依赖）
 
 ```bash
 # 数据总览：数量 + 浏览 Top 供应商/商品
@@ -41,6 +71,9 @@ node .claude/skills/alocs-data/query.js products 炒锅
 # 某供应商的聊天记录（可加 --keyword 过滤，--limit 控制条数）
 node .claude/skills/alocs-data/query.js chats 创展 --keyword 交期 --limit 50
 
+# 某供应商的 AI 对话记录（需要 pull.js 拉取的文件）
+node .claude/skills/alocs-data/query.js ai-chats 创展
+
 # 所有备注
 node .claude/skills/alocs-data/query.js notes 打样
 ```
@@ -54,13 +87,14 @@ node .claude/skills/alocs-data/query.js notes 打样
 
 ## 回答用户问题的建议流程
 
-1. 先用 `stats` 看数据规模与 Top 供应商/商品
-2. 不确定供应商名字时用 `suppliers <关键词>` 或 `search <关键词>` 定位
-3. 问某家供应商情况时用 `supplier <名称>`（档案、备注、商品、聊天都在一份输出里）
-4. 问报价/交期/起订量/承诺时，以聊天记录原文和备注为准，引用具体供应商名与时间，不臆造未出现的信息
-5. 找不到就说明「备份数据里没有」，并提示用户可能还没导出最新备份
+1. 定时任务 / 需要最新数据时，先运行 `pull.js`（必要时加 `--launch`），确认输出无错误
+2. 用 `stats` 看数据规模与 Top 供应商/商品
+3. 不确定供应商名字时用 `suppliers <关键词>` 或 `search <关键词>` 定位
+4. 问某家供应商情况时用 `supplier <名称>`（档案、备注、商品、聊天都在一份输出里）
+5. 问报价/交期/起订量/承诺时，以聊天记录原文和备注为准，引用具体供应商名与时间，不臆造未出现的信息
+6. 拉取失败（调试端口连不上）时，提示用户用带调试端口的启动器打开 QQ 浏览器，不要回退去读过期文件冒充最新数据
 
-## 数据结构（备份 JSON）
+## 数据结构（本地 JSON）
 
 | 字段 | 内容 |
 |---|---|
@@ -69,9 +103,10 @@ node .claude/skills/alocs-data/query.js notes 打样
 | `comments` | `{ kind: 'supplier'\|'product', target, text(HTML), created_at }` |
 | `view_records` / `appear_records` | `{ offer_id, viewed_at / appeared_at(ms) }` |
 | `chat_messages` | `{ id, supplier_name, display_name, login_id, sender: 'me'\|'them', nick, ts, text, images }` |
+| `ai_supplier_chats` | `{ 供应商名: [{ id, role: 'user'\|'assistant', text, at }] }`（仅 CDP 拉取包含） |
 
 ## 注意
 
-- 备份是快照，不是实时数据；用户说「刚聊的」但查询不到时，提醒重新导出
+- 拉取的是实时快照；用户说「刚聊的」但查询不到时，重新运行一次 `pull.js`
 - 金额、起订量、交期等以聊天/备注原文为准，不要换算或推测
-- 不要把整份备份 JSON 原样倒给用户，按问题提取相关供应商/片段
+- 不要把整份 JSON 原样倒给用户，按问题提取相关供应商/片段

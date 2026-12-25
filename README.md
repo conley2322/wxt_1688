@@ -83,12 +83,19 @@
 - 升级请用 [从旧版本升级](#从旧版本升级数据全部保留) 的覆盖方式；**卸载扩展**时若勾选删除数据，或直接「移除扩展」，才会清空 IndexedDB
 - AI / Rerank 的 API Key 只存在本机 `browser.storage.local`，不进入数据库、不随备份导出、不参与多人共享；发给模型的只有检索命中的片段，不是全量数据
 
-### 本地 AI / Skill：查询导出数据
+### 本地 AI / Skill：拉取并查询插件数据
 
-数据保存在浏览器扩展的 IndexedDB 里，外部 AI 不直接读取；插件提供备份导出，仓库内置一个只读查询 Skill（[.claude/skills/alocs-data/SKILL.md](.claude/skills/alocs-data/SKILL.md)），让其他本地 AI 也能查你的 1688 采购数据：
+数据保存在浏览器扩展的 IndexedDB 里，仓库内置一个 Skill（[.claude/skills/alocs-data/SKILL.md](.claude/skills/alocs-data/SKILL.md)），让其他本地 AI 通过 CDP 直接从运行中的 QQ 浏览器拉取数据，再查询：
 
-1. 后台「系统设置 → 存储管理 → 迁移备份」点 **导出备份文件**，得到 `alocs-backup-YYYY-MM-DD.json`（默认在 `~/Downloads`）
-2. 支持 Skill 的 AI 会自动发现 `.claude/skills/alocs-data`；也可以直接运行零依赖查询脚本（Node 18+）：
+1. 让 QQ 浏览器带调试端口启动（双击 `scripts/start-qqbrowser-debug.command`，或执行 `open -na "/Applications/QQBrowser.app" --args --remote-debugging-port=9222 --restore-last-session`）
+2. 拉取数据（不需要人工点导出）：
+
+```bash
+node .claude/skills/alocs-data/pull.js           # 实时拉取到 ~/.alocs-data/latest.json（同时按天归档）
+node .claude/skills/alocs-data/pull.js --launch  # 浏览器没开时自动带调试端口启动再拉取（适合定时任务）
+```
+
+3. 支持 Skill 的 AI 会自动发现 `.claude/skills/alocs-data`；也可以直接运行零依赖查询脚本（Node 18+，默认读 `~/.alocs-data/latest.json`，也兼容手动导出的备份）：
 
 ```bash
 node .claude/skills/alocs-data/query.js stats                        # 总览 + 浏览 Top 供应商/商品
@@ -97,12 +104,14 @@ node .claude/skills/alocs-data/query.js supplier 广州创展进出口有限公�
 node .claude/skills/alocs-data/query.js search 报价 500件             # 跨供应商/商品/备注/聊天全文搜索
 node .claude/skills/alocs-data/query.js products 炒锅                 # 商品列表（含出现/浏览次数）
 node .claude/skills/alocs-data/query.js chats 创展 --keyword 交期      # 某供应商聊天记录
+node .claude/skills/alocs-data/query.js ai-chats 创展                 # 某供应商 AI 对话记录
 node .claude/skills/alocs-data/query.js notes 打样                   # 所有备注
 ```
 
-- 支持 `--file <路径>`、`--limit <n>`、`--keyword <词>`、`--json`
-- 覆盖：供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录
-- 不含 AI 对话记录与接口 Key；备份是导出时的快照，数据更新后重新导出一次即可
+- 覆盖：供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录；CDP 拉取还包含 AI 对话 `ai_supplier_chats`
+- 不含接口 Key、设置；拉取为实时快照
+- 备用手动导出：后台「系统设置 → 存储管理 → 迁移备份 → 导出备份文件」（不含 AI 对话）
+- 选项：`query.js` 支持 `--file <路径>`、`--limit <n>`、`--keyword <词>`、`--json`；`pull.js` 支持 `--port <n>`、`--out <路径>`、`--launch`
 
 ## 技术栈
 

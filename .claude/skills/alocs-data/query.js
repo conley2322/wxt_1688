@@ -25,6 +25,7 @@ const HELP = `ALOCS-1688 备份查询工具
   search <关键词>              跨供应商/商品/备注/聊天全文搜索
   products [关键词]            商品列表（含出现/浏览次数）
   chats <供应商> [--keyword x] 查看某供应商的聊天记录
+  ai-chats <供应商>            查看某供应商的 AI 对话记录（来自 CDP 拉取的文件）
   notes [关键词]               所有备注（供应商备注 + 商品备注）
 
 选项：
@@ -58,6 +59,9 @@ function findBackupFile(explicit) {
     throw new Error(`备份文件不存在：${explicit}`)
   }
   if (process.env.ALOCS_BACKUP && fs.existsSync(process.env.ALOCS_BACKUP)) return process.env.ALOCS_BACKUP
+  // skill 通过 CDP 拉取的固定文件（优先）
+  const pulled = path.join(os.homedir(), '.alocs-data', 'latest.json')
+  if (fs.existsSync(pulled)) return pulled
   const dirs = [
     path.join(os.homedir(), 'Downloads'),
     path.join(os.homedir(), 'Desktop'),
@@ -78,7 +82,7 @@ function findBackupFile(explicit) {
     }
     if (best) return best.full
   }
-  throw new Error('未找到备份文件：请先在插件后台「系统设置 → 存储管理 → 迁移备份」点「导出备份文件」，或用 --file 指定路径')
+  throw new Error('未找到备份文件：请先运行 node .claude/skills/alocs-data/pull.js 通过 CDP 拉取（需 QQ 浏览器带调试端口启动），或用 --file 指定备份路径')
 }
 
 function rows(data, name) {
@@ -124,17 +128,16 @@ function nameCore(s) {
     .replace(/[a-z0-9０-９]+$/g, '')
     .replace(/(电话|手机|联系|微信|客服|旺旺|地址).*$/, '')
 }
-function sameName(a, b) {
-  const na = normName(a)
-  const nb = normName(b)
+function sameNormalized(na, ca, nb, cb) {
   if (!na || !nb) return false
   if (na === nb) return true
-  const ca = nameCore(a)
-  const cb = nameCore(b)
   for (const [x, y] of [[na, nb], [ca, cb], [na, cb], [ca, nb]]) {
     if (x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x))) return true
   }
   return false
+}
+function sameName(a, b) {
+  return sameNormalized(normName(a), nameCore(a), normName(b), nameCore(b))
 }
 
 function buildContext(data) {
@@ -174,22 +177,76 @@ function buildContext(data) {
 
   const supplierByName = new Map(suppliers.map(s => [s.name, s]))
   const names = []
+  const nameNorms = []
+  const nameCores = []
+  // norm -> 规范名称：同一写法只做一次查重，且模糊比较用预计算的 norm/core，避免重复正则
+  const addSeen = new Map()
   const addName = (n) => {
     const t = String(n || '').trim()
     if (!t) return
-    if (names.some(x => x === t || sameName(x, t))) return
+    const norm = normName(t)
+    if (addSeen.has(norm)) return
+    const core = nameCore(t)
+    for (let i = 0; i < names.length; i++) {
+      if (sameNormalized(nameNorms[i], nameCores[i], norm, core)) {
+        addSeen.set(norm, names[i])
+        return
+      }
+    }
     names.push(t)
+    nameNorms.push(norm)
+    nameCores.push(core)
+    addSeen.set(norm, t)
   }
   suppliers.forEach(s => addName(s.name))
   products.forEach(p => addName(p.supplier_name))
   supplierNotes.forEach((_, k) => addName(k))
   chats.forEach(m => addName(m.supplier_name || m.display_name || m.login_id))
 
+  const resolveName = (raw) => {
+    const t = String(raw || '').trim()
+    if (!t) return null
+    const norm = normName(t)
+    const hit = addSeen.get(norm)
+    if (hit) return hit
+    const core = nameCore(t)
+    for (let i = 0; i < names.length; i++) {
+      if (sameNormalized(nameNorms[i], nameCores[i], norm, core)) return names[i]
+    }
+    return null
+  }
+
+  const productsBySupplier = new Map(names.map(n => [n, []]))
+  for (const p of products) {
+    const key = resolveName(p.supplier_name)
+    if (key) productsBySupplier.get(key).push(p)
+  }
+  const chatsBySupplier = new Map(names.map(n => [n, []]))
+  const loginIdToName = new Map()
+  for (const s of suppliers) {
+    const key = resolveName(s.name)
+    for (const id of s.loginIds || []) if (id) loginIdToName.set(id, key)
+  }
+  for (const m of chats) {
+    let key = m.login_id ? loginIdToName.get(m.login_id) : null
+    if (!key) key = resolveName(m.supplier_name || m.display_name || m.login_id)
+    if (key) chatsBySupplier.get(key).push(m)
+  }
+  const notesBySupplier = new Map(names.map(n => [n, []]))
+  for (const [k, list] of supplierNotes) {
+    const key = resolveName(k)
+    if (key) notesBySupplier.get(key).push(...list)
+  }
+  const supplierByNameNorm = new Map()
+  for (const s of suppliers) {
+    const key = resolveName(s.name)
+    if (key && !supplierByNameNorm.has(key)) supplierByNameNorm.set(key, s)
+  }
+
   const supplierList = names.map((name) => {
-    const s = supplierByName.get(name) || suppliers.find(x => sameName(x.name, name)) || {}
+    const s = supplierByName.get(name) || supplierByNameNorm.get(name) || {}
     const loginIds = s.loginIds || []
-    const supProducts = products
-      .filter(p => sameName(p.supplier_name, name))
+    const supProducts = (productsBySupplier.get(name) || [])
       .map(p => ({
         offer_id: p.offer_id,
         title: p.title || '(无标题)',
@@ -199,14 +256,8 @@ function buildContext(data) {
         notes: productNotes.get(p.offer_id) || [],
       }))
       .sort((a, b) => b.views - a.views || b.appears - a.appears)
-    const supChats = chats
-      .filter(m => {
-        if (m.login_id && loginIds.includes(m.login_id)) return true
-        return sameName(m.supplier_name || m.display_name || m.login_id, name)
-      })
-      .sort((a, b) => (a.ts || 0) - (b.ts || 0))
-    const notes = []
-    for (const [k, list] of supplierNotes) if (sameName(k, name)) notes.push(...list)
+    const supChats = (chatsBySupplier.get(name) || []).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0))
+    const notes = notesBySupplier.get(name) || []
     let viewTotal = 0
     let appearTotal = 0
     let lastActive = 0
@@ -231,7 +282,11 @@ function buildContext(data) {
     }
   }).sort((a, b) => b.viewTotal - a.viewTotal || b.chats.length - a.chats.length)
 
-  return { products, views, appears, suppliers, comments, chats, viewCount, appearCount, lastView, lastAppear, productNotes, supplierNotes, supplierList }
+  const aiChats = data.ai_supplier_chats && typeof data.ai_supplier_chats === 'object' && !Array.isArray(data.ai_supplier_chats)
+    ? data.ai_supplier_chats
+    : {}
+
+  return { products, views, appears, suppliers, comments, chats, viewCount, appearCount, lastView, lastAppear, productNotes, supplierNotes, supplierList, aiChats }
 }
 
 function archiveLines(archive) {
@@ -265,7 +320,7 @@ function cmdStats(ctx, data, file) {
   const lines = []
   lines.push(`备份文件：${file}`)
   if (data._meta?.exportedAt) lines.push(`导出时间：${data._meta.exportedAt}`)
-  lines.push(`数据量：供应商 ${ctx.suppliers.length}｜商品 ${ctx.products.length}｜浏览记录 ${ctx.views.length}｜出现记录 ${ctx.appears.length}｜备注 ${ctx.comments.length}｜聊天消息 ${ctx.chats.length}`)
+  lines.push(`数据量：供应商 ${ctx.suppliers.length}｜商品 ${ctx.products.length}｜浏览记录 ${ctx.views.length}｜出现记录 ${ctx.appears.length}｜备注 ${ctx.comments.length}｜聊天消息 ${ctx.chats.length}｜AI 对话 ${Object.keys(ctx.aiChats).length} 个供应商`)
   const topSup = ctx.supplierList.slice(0, 10)
   lines.push('', '供应商 Top 10（按浏览）：')
   topSup.forEach((s, i) => lines.push(`  ${i + 1}. ${supplierSummaryLine(s)}`))
@@ -275,7 +330,7 @@ function cmdStats(ctx, data, file) {
     .slice(0, 10)
   lines.push('', '商品 Top 10（按浏览）：')
   topProd.forEach((p, i) => lines.push(`  ${i + 1}. [${p.views} 浏览 / ${p.appears} 出现] ${p.title || '(无标题)'}（${p.supplier_name || '未知供应商'}）`))
-  lines.push('', '说明：备份 JSON 不含 AI 对话记录（aiSupplierChats）与接口 Key；数据为导出时的快照。')
+  lines.push('', '说明：不含接口 Key / 设置；手动导出的备份不含 AI 对话，CDP 拉取（pull.js）的文件包含 AI 对话；数据为导出时的快照。')
   return {
     lines,
     data: {
@@ -469,6 +524,32 @@ function cmdChats(ctx, positional, opts) {
   }
 }
 
+function cmdAiChats(ctx, positional, opts) {
+  const q = (positional[1] || '').trim()
+  if (!q) throw new Error('用法：ai-chats <供应商名>')
+  const keys = Object.keys(ctx.aiChats || {})
+  if (!keys.length) throw new Error('当前备份文件里没有 AI 对话数据（手动导出的备份不含 AI 对话，请用 pull.js 通过 CDP 拉取）')
+  const matched = keys.filter(k => k === q || sameName(k, q) || k.includes(q) || normName(k).includes(normName(q)))
+  if (!matched.length) {
+    throw new Error(`没找到供应商「${q}」的 AI 对话，已有：${keys.slice(0, 20).join('、')}${keys.length > 20 ? '…' : ''}`)
+  }
+  const limit = opts.limit || 40
+  const lines = []
+  const data = {}
+  for (const k of matched) {
+    const msgs = (ctx.aiChats[k] || []).slice(-limit)
+    lines.push(`供应商：${k}（AI 对话 ${(ctx.aiChats[k] || []).length} 条，显示最近 ${msgs.length} 条）`)
+    if (!msgs.length) lines.push('  （无记录）')
+    msgs.forEach(m => {
+      const who = m.role === 'user' ? '我' : 'AI'
+      lines.push(`  [${fmtTime(m.at || m.ts)}] ${who}：${truncate(m.text || '', 500)}`)
+    })
+    lines.push('')
+    data[k] = msgs.map(m => ({ at: m.at || m.ts, role: m.role, text: m.text }))
+  }
+  return { lines, data }
+}
+
 function cmdNotes(ctx, positional, opts) {
   const q = (positional[1] || '').trim()
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
@@ -513,6 +594,7 @@ function main() {
     case 'search': out = cmdSearch(ctx, positional, opts); break
     case 'products': out = cmdProducts(ctx, positional, opts); break
     case 'chats': out = cmdChats(ctx, positional, opts); break
+    case 'ai-chats': out = cmdAiChats(ctx, positional, opts); break
     case 'notes': out = cmdNotes(ctx, positional, opts); break
     default: throw new Error(`未知命令「${cmd}」，可用命令见 --help`)
   }
