@@ -94,7 +94,7 @@ node .claude/skills/alocs-data/query.js sql "SELECT supplier_name, COUNT(*) n FR
 
 ## 回答用户问题的建议流程
 
-1. 定时任务 / 需要最新数据时，先运行 `pull.js`（必要时加 `--launch`），确认输出无错误
+1. **每次使用本 Skill 查询前，都先运行 `pull.js`（必要时加 `--launch`）拉取最新数据并确认输出无错误**；除非用户明确说只看已有快照
 2. 用 `stats` 看数据规模与 Top 供应商/商品
 3. 不确定供应商名字时用 `suppliers <关键词>` 或 `search <关键词>` 定位
 4. 问某家供应商情况时用 `supplier <名称>`（档案、备注、商品、聊天都在一份输出里）
