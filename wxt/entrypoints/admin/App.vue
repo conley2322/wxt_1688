@@ -14,6 +14,7 @@ const navItems = [
   { path: '/ai', label: 'AI 分析', icon: 'MagicStick' },
   { path: '/profile', label: '个人中心', icon: 'UserFilled' },
   { path: '/sources', label: '我的货源', icon: 'Shop' },
+  { path: '/map', label: '工厂地图', icon: 'MapLocation' },
   { path: '/updates', label: '更新日志', icon: 'Clock' },
   { path: '/settings', label: '系统设置', icon: 'Setting' },
 ]
