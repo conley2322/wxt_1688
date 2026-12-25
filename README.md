@@ -111,7 +111,7 @@ node .claude/skills/alocs-data/query.js sql "SELECT COUNT(*) FROM chat_messages"
 
 - 数据文件是 SQLite（表：`products / suppliers / comments / view_records / appear_records / chat_messages / updates / operation_logs / profile / remote_snapshot / ai_supplier_chats / meta`），可直接用 `sql` 命令或任意 SQLite 工具查询
 - 覆盖：供应商档案、商品、备注、浏览/出现记录、旺旺聊天记录、AI 对话；不含接口 Key、设置
-- 默认不保存聊天图片 base64（只记 `image_count`），需要完整图片加 `--with-images`；`--write-json` 可额外输出 `latest.json`
+- 聊天图片默认保留 URL（`images` 列，去掉内嵌 base64 `src`，`image_count` 记录原图数量），需要完整图片加 `--with-images`；`--write-json` 可额外输出 `latest.json`
 - 备用手动导出：后台「系统设置 → 存储管理 → 迁移备份 → 导出备份文件」（不含 AI 对话）
 - 选项：`query.js` 支持 `--file <路径>`、`--limit <n>`、`--keyword <词>`、`--json`；`pull.js` 支持 `--port <n>`、`--out <路径>`、`--launch`、`--write-json`、`--with-images`
 

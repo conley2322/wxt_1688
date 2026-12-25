@@ -27,7 +27,7 @@ node .claude/skills/alocs-data/pull.js --write-json --with-images
 
 - `~/.alocs-data/alocs.sqlite`：最新数据（`query.js` 默认优先读它）
 - `--write-json` 时额外写 `~/.alocs-data/latest.json`
-- 默认不保存聊天图片 base64，只在 `chat_messages.image_count` 记录图片数量（否则文件会到 40MB+）
+- 聊天图片在插件里是 `{ url, src }`：`url` 是原图链接、`src` 是内嵌 base64 副本（约 40MB）。默认保留 `images: [{ url }]`、去掉 `src`，并用 `image_count` 记录原图数量，文件约 2MB；需要完整图片加 `--with-images`
 
 拉取内容：`products`、`view_records`、`appear_records`、`suppliers`、`comments`（备注）、`chat_messages`、`updates`、`operation_logs`、`profile`、`remote_snapshot`，外加 `ai_supplier_chats`（供应商 AI 对话）。
 不包含：AI 接口 Key、Rerank Key、页面设置（不会读取导出）。
@@ -112,7 +112,7 @@ node .claude/skills/alocs-data/query.js sql "SELECT supplier_name, COUNT(*) n FR
 | `suppliers` | `name, address, member_id, login_ids(JSON), year, archive_info(JSON: 经营模式/认证信息/员工人数/回头率…), profile_updated_at, raw(完整 JSON)` |
 | `comments` | `id, kind('supplier'\|'product'), target, text(HTML), created_at, updated_at` |
 | `view_records` / `appear_records` | `offer_id, viewed_at / appeared_at(ms)` |
-| `chat_messages` | `id, conversation_code, login_id, display_name, supplier_name, sender('me'\|'them'), nick, time, ts, text, image_count, images(默认 NULL)` |
+| `chat_messages` | `id, conversation_code, login_id, display_name, supplier_name, sender('me'\|'them'), nick, time, ts, text, image_count, images(JSON: 默认 [{url}]，--with-images 时含 src)` |
 | `ai_supplier_chats` | `supplier_name, idx, id, role('user'\|'assistant'), text, at` |
 | `updates` / `operation_logs` / `profile` / `remote_snapshot` | 更新日志、操作日志、个人资料、远端快照 |
 

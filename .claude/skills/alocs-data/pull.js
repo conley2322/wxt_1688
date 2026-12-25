@@ -35,7 +35,7 @@ const HELP = `ALOCS-1688 Skill 拉取脚本（CDP）
   --port <n>        QQ 浏览器远程调试端口（默认 9222，也可用环境变量 ALOCS_CDP_PORT）
   --out <path>      输出 SQLite 路径（默认 ~/.alocs-data/alocs.sqlite）
   --write-json      同时写一份 ~/.alocs-data/latest.json（兼容旧工具/手动查看）
-  --with-images     保留聊天图片 base64（默认不保存图片，只记录 image_count，文件小很多）
+  --with-images     保留聊天图片内嵌 base64（默认保留图片 URL，去掉 base64 src，文件小很多）
   --ext-id <id>     插件扩展 ID（默认 om...onoo，也可用环境变量 ALOCS_EXT_ID）
   --launch          连不上调试端口且 QQ 浏览器未运行时，自动带调试端口启动它再拉取
   --json            输出 JSON 摘要
@@ -250,11 +250,11 @@ function writeSqlite(dbPath, data, meta, aiChats, withImages) {
     const insChat = db.prepare('INSERT OR REPLACE INTO chat_messages (id, conversation_code, login_id, display_name, supplier_name, sender, nick, time, ts, text, image_count, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     for (const r of rows('chat_messages')) {
       const imgs = Array.isArray(r.images) ? r.images : []
-      const imgCount = imgs.length || Number(r.image_count) || 0
+      const imgCount = Number(r.image_count) || imgs.length
       insChat.run(
         sqlValue(r.id), sqlValue(r.conversation_code), sqlValue(r.login_id), sqlValue(r.display_name),
         sqlValue(r.supplier_name), sqlValue(r.sender), sqlValue(r.nick), sqlValue(r.time), sqlValue(r.ts),
-        sqlValue(r.text), imgCount, withImages && imgs.length ? JSON.stringify(imgs) : null
+        sqlValue(r.text), imgCount, imgs.length ? JSON.stringify(imgs) : null
       )
     }
     const insUpdate = db.prepare('INSERT OR REPLACE INTO updates (id, version, title, content, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -371,13 +371,17 @@ async function main() {
   }
 
   const data = payload.data || {}
-  // 默认不保存聊天图片 base64（只保留数量），避免数据文件膨胀到几十 MB
+  // 聊天图片在插件里是 { url, src }：url 是原图链接，src 是内嵌 base64 副本（占 40MB）。
+  // 默认保留 url、去掉 src；需要完整 base64 可加 --with-images
   const chatRowsRaw = data.chat_messages?.rows || []
   const chatRows = chatRowsRaw.map((m) => {
     const imgs = Array.isArray(m.images) ? m.images : []
     if (opts.withImages) return m
     const { images, ...rest } = m
-    return { ...rest, image_count: imgs.length }
+    const urls = imgs
+      .map(x => (typeof x === 'string' ? { url: x } : (x && x.url ? { url: x.url } : null)))
+      .filter(Boolean)
+    return { ...rest, image_count: imgs.length, images: urls }
   })
   const normalized = {
     ...data,
@@ -430,7 +434,7 @@ async function main() {
     console.log(`  供应商 ${t.suppliers}｜商品 ${t.products}｜浏览 ${t.view_records}｜出现 ${t.appear_records}｜备注 ${t.notes}｜聊天 ${t.chat_messages}｜AI 对话供应商 ${t.ai_chat_suppliers}`)
     console.log(`  输出：${dbPath}（SQLite）`)
     if (jsonPath) console.log(`  JSON：${jsonPath}`)
-    if (!opts.withImages) console.log('  提示：默认未保存聊天图片（仅记录 image_count），需要图片可加 --with-images')
+    if (!opts.withImages) console.log('  提示：默认保留聊天图片 URL（images 列），已去掉内嵌 base64 src；需要完整图片可加 --with-images')
   }
 }
 
