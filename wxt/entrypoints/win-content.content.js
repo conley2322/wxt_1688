@@ -56,26 +56,37 @@ async function setupCleanUrl() {
   else document.addEventListener('DOMContentLoaded', mount, { once: true })
 }
 
-// 详情页没有工商字段，但内嵌数据里有卖家 sellerMemberId，可据此触发工商主体资质页采集
-async function extractSellerMemberId() {
+// 详情页内嵌数据里同时有 b2b memberId 和卖家登录名（sellerLoginId）：
+// 工商主体资质页/工厂名片页的 memberId 参数实际要用登录名（如 yingqi3387），
+// 只有拿不到登录名时才退回 b2b memberId
+function isValidLoginId(v) {
+  return !!v && !/^b2b-/i.test(v) && !/[\u4e00-\u9fa5\s]/.test(v) && v.length <= 60
+}
+async function extractSellerIds() {
   const deadline = Date.now() + 12000
   while (Date.now() < deadline) {
     try {
       const html = document.documentElement.innerHTML
-      const m = html.match(/"sellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
-        || html.match(/"frontSellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
-        || html.match(/"sellerModel"\s*:\s*\{[^}]*"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
-      if (m) return m[1]
+      const pick = (re) => (html.match(re) || [])[1] || ''
+      const memberId = pick(/"sellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        || pick(/"frontSellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        || pick(/"sellerModel"\s*:\s*\{[^}]*"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        || pick(/"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+      let loginId = pick(/"sellerLoginId"\s*:\s*"([^"]+)"/i)
+        || pick(/"frontSellerMemberId"\s*:\s*"([^"]+)"/i)
+        || pick(/"sellerMemberId"\s*:\s*"([^"]+)"/i)
+      if (!isValidLoginId(loginId)) loginId = ''
+      if (memberId || loginId) return { memberId, loginId }
     } catch {}
     await new Promise(r => setTimeout(r, 400))
   }
-  return ''
+  return { memberId: '', loginId: '' }
 }
 function setupBusinessInfoFetch() {
-  extractSellerMemberId().then(memberId => {
-    if (!memberId) return
-    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
-    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId }).catch(() => {}) } catch {}
+  extractSellerIds().then(({ memberId, loginId }) => {
+    if (!memberId && !loginId) return
+    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId, loginId }).catch(() => {}) } catch {}
+    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId, loginId }).catch(() => {}) } catch {}
   })
   try {
     browser.runtime.onMessage.addListener((msg) => {

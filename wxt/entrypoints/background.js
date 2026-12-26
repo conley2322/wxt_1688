@@ -69,46 +69,53 @@ export default defineBackground(() => {
     return ['公司名称', '统一社会信用代码', '注册地址', '经营范围', '法定代表人', '注册资本', '成立日期', '登记机关', '企业类型', '营业期限']
       .every(k => String(info[k] || '').trim())
   }
-  const factoryComplete = (info) => {
+  const isValidLoginId = (v) => !!v && !/^b2b-/i.test(v) && !/[\u4e00-\u9fa5\s]/.test(v) && v.length <= 60
+  const factoryComplete = (info, pageId) => {
     if (!info || typeof info !== 'object') return false
-    return '增值税发票' in info || '加工方式' in info || '说明' in info
+    if ('增值税发票' in info || '加工方式' in info || '工厂面积' in info) return true
+    // 旧版可能因用错 ID 误判成非工厂：只有用同一个查询 ID 复核过的「说明」才算完整
+    return !!info['说明'] && (!pageId || info._queryId === pageId)
   }
-  async function openFactoryInfoTab(memberId, requesterTabId = null) {
-    if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || factoryInfoInflight.has(memberId)) return
+  const pageParam = (memberId, loginId) => (isValidLoginId(loginId) ? loginId : (memberId || loginId))
+  async function openFactoryInfoTab(memberId, loginId = '', requesterTabId = null) {
+    const key = memberId || loginId
+    const pageId = pageParam(memberId, loginId)
+    if (!key || !pageId || factoryInfoInflight.has(key)) return
     let existingFactory = null
     try {
-      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
+      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(key), 'GET')
       existingFactory = res?.data?.factory_info
-      if (factoryComplete(existingFactory)) return
+      if (factoryComplete(existingFactory, pageId)) return
     } catch {}
     const { factoryInfoAttempts = {} } = await browser.storage.local.get('factoryInfoAttempts')
     const hasOldFactory = existingFactory && typeof existingFactory === 'object' && Object.keys(existingFactory).length
-    if (!hasOldFactory && Date.now() - (factoryInfoAttempts[memberId] || 0) < 60 * 1000) return
-    factoryInfoAttempts[memberId] = Date.now()
+    if (!hasOldFactory && Date.now() - (factoryInfoAttempts[key] || 0) < 60 * 1000) return
+    factoryInfoAttempts[key] = Date.now()
     await browser.storage.local.set({ factoryInfoAttempts }).catch(() => {})
-    factoryInfoInflight.add(memberId)
-    if (requesterTabId != null) factoryInfoRequesters.set(memberId, requesterTabId)
+    factoryInfoInflight.add(key)
+    if (requesterTabId != null) factoryInfoRequesters.set(key, requesterTabId)
+    const url = 'https://sale.1688.com/factory/card.html?memberId=' + encodeURIComponent(pageId)
+      + '&_alocsMemberId=' + encodeURIComponent(memberId || '') + '&_alocsLoginId=' + encodeURIComponent(loginId || '')
     try {
-      const tab = await browser.tabs.create({
-        url: 'https://sale.1688.com/factory/card.html?memberId=' + encodeURIComponent(memberId),
-        active: false,
-      })
+      const tab = await browser.tabs.create({ url, active: false })
       setTimeout(() => {
         try { browser.tabs.remove(tab.id).catch(() => {}) } catch {}
-        factoryInfoInflight.delete(memberId)
-        factoryInfoRequesters.delete(memberId)
+        factoryInfoInflight.delete(key)
+        factoryInfoRequesters.delete(key)
       }, 25000)
     } catch (e) {
-      factoryInfoInflight.delete(memberId)
-      factoryInfoRequesters.delete(memberId)
+      factoryInfoInflight.delete(key)
+      factoryInfoRequesters.delete(key)
       throw e
     }
   }
-  async function openBusinessInfoTab(memberId, requesterTabId = null) {
-    if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || businessInfoInflight.has(memberId)) return
+  async function openBusinessInfoTab(memberId, loginId = '', requesterTabId = null) {
+    const key = memberId || loginId
+    const pageId = pageParam(memberId, loginId)
+    if (!key || !pageId || businessInfoInflight.has(key)) return
     let existingBiz = null
     try {
-      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
+      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(key), 'GET')
       existingBiz = res?.data?.business_info
       // 已有完整工商信息：直接通知发起页（提示已存在），不再重复打开隐藏页
       if (bizComplete(existingBiz)) {
@@ -117,7 +124,7 @@ export default defineBackground(() => {
             browser.tabs.sendMessage(requesterTabId, {
               type: 'business-info-saved',
               cached: true,
-              memberId,
+              memberId: key,
               info: existingBiz,
               name: existingBiz['公司名称'] || res?.data?.name || '',
             }).catch(() => {})
@@ -128,25 +135,24 @@ export default defineBackground(() => {
     } catch {}
     const { businessInfoAttempts = {} } = await browser.storage.local.get('businessInfoAttempts')
     const hasOldBiz = existingBiz && typeof existingBiz === 'object' && Object.keys(existingBiz).length
-    if (!hasOldBiz && Date.now() - (businessInfoAttempts[memberId] || 0) < 60 * 1000) return
-    businessInfoAttempts[memberId] = Date.now()
+    if (!hasOldBiz && Date.now() - (businessInfoAttempts[key] || 0) < 60 * 1000) return
+    businessInfoAttempts[key] = Date.now()
     await browser.storage.local.set({ businessInfoAttempts }).catch(() => {})
-    businessInfoInflight.add(memberId)
-    if (requesterTabId != null) businessInfoRequesters.set(memberId, requesterTabId)
+    businessInfoInflight.add(key)
+    if (requesterTabId != null) businessInfoRequesters.set(key, requesterTabId)
+    const url = 'https://wp.m.1688.com/page/businessinfor.html?memberId=' + encodeURIComponent(pageId)
+      + '&bizCode=winport&_alocsMemberId=' + encodeURIComponent(memberId || '') + '&_alocsLoginId=' + encodeURIComponent(loginId || '')
     try {
-      const tab = await browser.tabs.create({
-        url: 'https://wp.m.1688.com/page/businessinfor.html?memberId=' + encodeURIComponent(memberId) + '&bizCode=winport',
-        active: false,
-      })
+      const tab = await browser.tabs.create({ url, active: false })
       // 超时兜底关闭，避免后台标签残留
       setTimeout(() => {
         try { browser.tabs.remove(tab.id).catch(() => {}) } catch {}
-        businessInfoInflight.delete(memberId)
-        businessInfoRequesters.delete(memberId)
+        businessInfoInflight.delete(key)
+        businessInfoRequesters.delete(key)
       }, 20000)
     } catch (e) {
-      businessInfoInflight.delete(memberId)
-      businessInfoRequesters.delete(memberId)
+      businessInfoInflight.delete(key)
+      businessInfoRequesters.delete(key)
       throw e
     }
   }
@@ -177,23 +183,23 @@ export default defineBackground(() => {
       sendResponse({ code: 200 })
       return true
     }
-    // 店铺主页/商品详情页发现 memberId 后，后台开隐藏标签页读取工商主体资质页
+    // 店铺主页/商品详情页发现 memberId / 登录名后，后台开隐藏标签页读取工商主体资质页
     if (message?.type === 'fetch-business-info') {
-      openBusinessInfoTab(message.memberId, sender?.tab?.id ?? null)
+      openBusinessInfoTab(message.memberId || '', message.loginId || '', sender?.tab?.id ?? null)
         .then(() => sendResponse({ code: 200 }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
     }
-    // 店铺主页/商品详情页发现 memberId 后，后台开隐藏标签页读取工厂名片（真实工厂/专票/设备/代工）
-    if (message?.type === 'fetch-factory-info' && message.memberId) {
-      openFactoryInfoTab(message.memberId, sender?.tab?.id ?? null)
+    // 店铺主页/商品详情页发现 memberId / 登录名后，后台开隐藏标签页读取工厂名片（真实工厂/专票/设备/代工）
+    if (message?.type === 'fetch-factory-info' && (message.memberId || message.loginId)) {
+      openFactoryInfoTab(message.memberId || '', message.loginId || '', sender?.tab?.id ?? null)
         .then(() => sendResponse({ code: 200 }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
     }
     // 工厂名片页解析落库完成：通知发起页弹提示 + 关闭隐藏标签页
     if (message?.type === 'factory-info-done') {
-      const mid = message.memberId || ''
+      const mid = message.memberId || message.loginId || ''
       if (mid) {
         factoryInfoInflight.delete(mid)
         const requester = factoryInfoRequesters.get(mid)
@@ -223,7 +229,7 @@ export default defineBackground(() => {
     }
     // 工商信息页解析落库完成：通知发起页弹右上角提示 + 关闭隐藏标签页
     if (message?.type === 'business-info-done') {
-      const mid = message.memberId || ''
+      const mid = message.memberId || message.loginId || ''
       if (mid) {
         businessInfoInflight.delete(mid)
         const requester = businessInfoRequesters.get(mid)

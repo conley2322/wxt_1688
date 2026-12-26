@@ -84,6 +84,7 @@ function extractPageAddress() {
 let lastShopAddrKey = ''
 let lastShopAddrCheck = 0
 let shopMemberId = ''
+let shopLoginId = ''
 // 店铺页页面脚本里带 memberId（b2b-xxx），用于按 memberId 对齐已有供应商（页面头部名可能少了「(个体工商户)」）
 function extractShopMemberId() {
   if (shopMemberId) return shopMemberId
@@ -94,6 +95,21 @@ function extractShopMemberId() {
   } catch {}
   return shopMemberId
 }
+// 工商主体资质/工厂名片页的 memberId 参数要用登录名，店铺页优先从脚本字段取，其次用店铺子域名
+function extractShopLoginId() {
+  if (shopLoginId) return shopLoginId
+  try {
+    const html = document.documentElement.innerHTML
+    const m = html.match(/"sellerLoginId"\s*:\s*"([^"]+)"/i) || html.match(/"loginId"\s*:\s*"([^"]+)"/i)
+    let v = m ? m[1] : ''
+    if (!v || /^b2b-/i.test(v) || /[\u4e00-\u9fa5\s]/.test(v)) {
+      const host = location.hostname.split('.')[0]
+      v = host && !NON_SHOP_HOSTS.has(host) && !/^shop/i.test(host) ? host : ''
+    }
+    if (v) shopLoginId = v
+  } catch {}
+  return shopLoginId
+}
 const businessInfoAsked = new Set()
 async function syncShopAddress(pageSupplier) {
   if (!pageSupplier) return
@@ -101,12 +117,13 @@ async function syncShopAddress(pageSupplier) {
   if (now - lastShopAddrCheck < 800) return
   lastShopAddrCheck = now
   const memberId = extractShopMemberId()
-  // 店铺主页拿到 memberId 后，后台开一个隐藏页读取「主体资质」（工商信息）并落库（7 天内只查一次）
-  if (memberId && !businessInfoAsked.has(memberId)) {
-    businessInfoAsked.add(memberId)
-    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
-    // 同时尝试采集工厂名片（真实工厂/专票/设备/代工能力），非工厂页会自动标记
-    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId }).catch(() => {}) } catch {}
+  const loginId = extractShopLoginId()
+  // 店铺主页拿到 memberId/登录名后，后台开隐藏页读取「主体资质」与「工厂名片」并落库
+  const askKey = memberId || loginId
+  if (askKey && !businessInfoAsked.has(askKey)) {
+    businessInfoAsked.add(askKey)
+    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId, loginId }).catch(() => {}) } catch {}
+    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId, loginId }).catch(() => {}) } catch {}
   }
   const addr = extractPageAddress()
   if (!addr) return
@@ -152,8 +169,11 @@ function parseBusinessInfo() {
 }
 async function setupBusinessInfoPage() {
   const qs = new URLSearchParams(location.search)
-  const memberId = qs.get('memberId') || ''
-  if (!memberId) return
+  // 1688 页面参数 memberId 实际可能是登录名（如 yingqi3387）；b2b memberId 通过 _alocsMemberId 透传
+  const pageId = qs.get('memberId') || ''
+  if (!pageId) return
+  const storedMemberId = qs.get('_alocsMemberId') || (/^b2b-/i.test(pageId) ? pageId : '')
+  const loginId = qs.get('_alocsLoginId') || (!/^b2b-/i.test(pageId) ? pageId : '')
   let info = null
   const deadline = Date.now() + 15000
   while (Date.now() < deadline) {
@@ -164,11 +184,12 @@ async function setupBusinessInfoPage() {
   if (info) {
     try {
       await dataApi('/api/v1/suppliers', 'POST', {
-        name: info['公司名称'] || memberId,
-        memberId,
+        name: info['公司名称'] || storedMemberId || pageId,
+        memberId: storedMemberId,
+        loginId,
         business_info: info,
       })
-      console.log('[box:biz] 已保存工商信息：' + (info['公司名称'] || memberId) + ' ' + (info['统一社会信用代码'] || ''))
+      console.log('[box:biz] 已保存工商信息：' + (info['公司名称'] || pageId) + ' ' + (info['统一社会信用代码'] || ''))
     } catch (e) {
       console.warn('[box:biz] 保存工商信息失败:', e)
     }
@@ -176,7 +197,9 @@ async function setupBusinessInfoPage() {
   try {
     await browser.runtime.sendMessage({
       type: 'business-info-done',
-      memberId,
+      memberId: storedMemberId,
+      loginId,
+      pageId,
       ok: !!info,
       info: info || {},
       name: info?.['公司名称'] || '',
@@ -213,9 +236,18 @@ function parseFactoryCardInfo() {
   if (/深度认证|官方保障|真实认证/.test(text)) out['认证等级'] = '深度认证/官方保障'
 
   // 工厂档案字段
-  for (const label of ['成立时间', '年交易额', '工厂面积', '员工总数', '生产人数', '月产值', '原材料采购时间', '特殊工艺', '加工方式', '定制起订量', '贴牌起订量', '接外贸订单', '开票点数', '增值税发票']) {
+  for (const label of ['成立时间', '年交易额', '工厂面积', '员工总数', '员工人数', '生产人数', '月产值', '原材料采购时间', '特殊工艺', '加工方式', '定制起订量', '贴牌起订量', '接外贸订单', '开票点数', '增值税发票']) {
     const v = after(label)
     if (v && v.length <= 80) out[label] = v
+  }
+  if (!out['员工总数'] && out['员工人数']) out['员工总数'] = out['员工人数']
+  delete out['员工人数']
+  // 专利数（页面结构：数字 / 个 / 专利数）
+  const patentIdx = lines.findIndex(l => l === '专利数')
+  if (patentIdx > 0) {
+    for (let i = patentIdx - 1; i >= Math.max(0, patentIdx - 3); i--) {
+      if (/^\d+$/.test(lines[i])) { out['专利品牌'] = `专利 ${lines[i]} 个`; break }
+    }
   }
 
   // 主营（可能跨多行）
@@ -285,8 +317,10 @@ function parseFactoryCardInfo() {
 }
 async function setupFactoryInfoPage() {
   const qs = new URLSearchParams(location.search)
-  const memberId = qs.get('memberId') || ''
-  if (!memberId) return
+  const pageId = qs.get('memberId') || ''
+  if (!pageId) return
+  const storedMemberId = qs.get('_alocsMemberId') || (/^b2b-/i.test(pageId) ? pageId : '')
+  const loginId = qs.get('_alocsLoginId') || (!/^b2b-/i.test(pageId) ? pageId : '')
   let info = null
   const start = Date.now()
   const deadline = start + 18000
@@ -298,13 +332,16 @@ async function setupFactoryInfoPage() {
     await new Promise(r => setTimeout(r, 500))
   }
   if (info) {
+    // 记录本次查询 ID：下次用同一 ID 才能认定「已复核为非工厂」
+    info._queryId = pageId
     try {
       await dataApi('/api/v1/suppliers', 'POST', {
-        name: info['公司名称'] || memberId,
-        memberId,
+        name: info['公司名称'] || storedMemberId || pageId,
+        memberId: storedMemberId,
+        loginId,
         factory_info: info,
       })
-      console.log('[box:fac] 已保存工厂名片：' + (info['公司名称'] || memberId) + ' 增值税发票=' + (info['增值税发票'] || '未知'))
+      console.log('[box:fac] 已保存工厂名片：' + (info['公司名称'] || pageId) + ' 增值税发票=' + (info['增值税发票'] || '未知'))
     } catch (e) {
       console.warn('[box:fac] 保存工厂名片失败:', e)
     }
@@ -312,7 +349,9 @@ async function setupFactoryInfoPage() {
   try {
     await browser.runtime.sendMessage({
       type: 'factory-info-done',
-      memberId,
+      memberId: storedMemberId,
+      loginId,
+      pageId,
       ok: !!info,
       info: info || {},
       name: info?.['公司名称'] || '',

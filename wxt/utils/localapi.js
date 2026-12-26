@@ -64,23 +64,30 @@ async function supplierNameByOffer(offerId) {
   return (p && p.supplier_name) || ''
 }
 
-// 供应商名称归一：去掉「(个体工商户)」后缀与空白，用于店铺页头部名 ↔ 档案/详情页全称对齐
+// 供应商名称归一：去掉「(个体工商户)/(个人独资)/(普通合伙)」等登记类型后缀与空白，
+// 用于店铺页头部名 ↔ 档案/详情页全称对齐
 function normalizeSupplierName(s) {
-  return String(s || '').replace(/[（(]\s*个体工商户\s*[）)]/g, '').replace(/\s+/g, '').trim()
+  return String(s || '')
+    .replace(/[（(]\s*(?:个体工商户|个人独资|普通合伙|有限合伙)\s*[）)]/g, '')
+    .replace(/\s+/g, '')
+    .trim()
 }
 
-// 地址写入时定位已有供应商：精确名 → memberId → 归一化名称/loginId 别名（避免店铺页头部简称另建一条）
-async function findSupplierForAddress(name, memberId) {
+// 地址写入时定位已有供应商：精确名 → memberId → loginId → 归一化名称（避免店铺页头部简称另建一条）
+async function findSupplierForAddress(name, memberId, loginId = '') {
   const exact = await db.get('suppliers', name)
   if (exact) return exact
+  const list = await db.all('suppliers')
   if (memberId) {
-    const list = await db.all('suppliers')
     const byMid = list.find(s => s.memberId && s.memberId === memberId)
     if (byMid) return byMid
   }
+  if (loginId) {
+    const byLogin = list.find(s => (s.loginIds || []).includes(loginId))
+    if (byLogin) return byLogin
+  }
   const key = normalizeSupplierName(name)
   if (!key) return null
-  const list = await db.all('suppliers')
   return list.find(s => normalizeSupplierName(s.name) === key)
     || list.find(s => (s.loginIds || []).some(x => normalizeSupplierName(x) === key))
     || null
@@ -459,12 +466,13 @@ async function route(path, method, body, query) {
     const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
     const memberId = String(body.memberId || '').trim()
+    const loginId = String(body.loginId || '').trim()
     const businessInfo = body.business_info && typeof body.business_info === 'object' ? body.business_info : null
     const factoryInfo = body.factory_info && typeof body.factory_info === 'object' ? body.factory_info : null
     const bizRegAddr = businessInfo ? cleanAddress(businessInfo['注册地址'] || '') : ''
     // 新地址是旧地址的前缀（如店铺页短地址 vs 工商注册地址）时保留更长更详细的旧地址
     const shouldReplaceAddr = (next, cur) => !!next && next !== cur && !(cur && cur.startsWith(next) && cur.length > next.length)
-    const exist = await findSupplierForAddress(name, memberId)
+    const exist = await findSupplierForAddress(name, memberId, loginId)
     if (!exist) {
       await db.put('suppliers', {
         name,
@@ -472,6 +480,7 @@ async function route(path, method, body, query) {
         address: bizRegAddr || addr,
         brief_address: brief,
         memberId,
+        ...(loginId ? { loginIds: [loginId] } : {}),
         ...(businessInfo ? { business_info: businessInfo } : {}),
         ...(factoryInfo ? { factory_info: factoryInfo } : {}),
         created_at: Date.now(),
@@ -494,12 +503,18 @@ async function route(path, method, body, query) {
       }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
       if (memberId && !exist.memberId) { exist.memberId = memberId; changed = true }
+      if (loginId && !(exist.loginIds || []).includes(loginId)) {
+        exist.loginIds = [...(exist.loginIds || []), loginId]
+        changed = true
+      }
       if (businessInfo) {
         exist.business_info = { ...(exist.business_info || {}), ...businessInfo }
         changed = true
       }
       if (factoryInfo) {
         exist.factory_info = { ...(exist.factory_info || {}), ...factoryInfo }
+        // 新版采集到真实工厂档案后，清掉旧版误判留下的「非工厂说明」
+        if (factoryInfo['增值税发票'] || factoryInfo['加工方式'] || factoryInfo['工厂面积']) delete exist.factory_info['说明']
         changed = true
       }
       if (changed && (businessInfo || factoryInfo)) {
@@ -1257,7 +1272,7 @@ async function route(path, method, body, query) {
     const memberId = String(query.memberId || '').trim()
     if (!memberId) return ok(null)
     const list = await db.all('suppliers')
-    const s = list.find(x => x.memberId === memberId) || null
+    const s = list.find(x => x.memberId === memberId || (x.loginIds || []).includes(memberId)) || null
     if (!s) return ok(null)
     return ok({
       name: s.name,
