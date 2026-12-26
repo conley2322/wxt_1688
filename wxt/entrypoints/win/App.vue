@@ -250,6 +250,7 @@ function ensureCompactSlot() {
   if (!compactSlotNode) {
     compactSlotNode = document.createElement('div')
     compactSlotNode.id = 'alocs-win-compact-slot'
+    compactSlotNode.style.cssText = 'position:relative;z-index:30;flex:0 0 auto;width:100%;'
   }
   const contentEl = document.querySelector('#content')
   const parent = contentEl || document.querySelector('#shopNavigation')?.parentElement
@@ -271,9 +272,11 @@ function removeCompactSlot() {
 function updateDockLayout() {
   const mainEl = findMainContentEl()
   const mainLeft = mainEl ? Math.max(0, Math.round(mainEl.getBoundingClientRect().left)) : 0
-  // 小屏判定：视口宽度不足 或 左侧留白不足 260px → 展开改为顶部横向嵌入，避免挡住主图
-  const compact = window.innerWidth < DOCK_COMPACT_VIEWPORT
-    || (!!mainEl && mainLeft < DOCK_MIN_WIDTH)
+  // 小屏判定：以 1688 主内容左侧实际留白为准（留白不足 260px → 顶部横向嵌入）
+  // 主内容尚未渲染时才用视口宽度兜底，避免宽屏留白足够时被误判为顶部
+  const compact = mainEl
+    ? mainLeft < DOCK_MIN_WIDTH
+    : window.innerWidth < DOCK_COMPACT_VIEWPORT
   if (compact !== compactMode.value) compactMode.value = compact
   if (compact) ensureCompactSlot()
   else removeCompactSlot()
@@ -507,6 +510,8 @@ onUnmounted(() => {
 
 /* ── 小屏横向嵌入面板（插入页面顶部红框位置）── */
 .embed-panel {
+  position: relative;
+  z-index: 30;
   height: 160px;
   margin: 8px 12px 10px;
   background: #fff;
@@ -521,11 +526,13 @@ onUnmounted(() => {
 }
 .embed-main {
   width: 252px;
-  flex-shrink: 0;
+  flex: 0 0 252px;
   padding: 10px 12px;
   border-right: 1px solid #f0f0f0;
   box-sizing: border-box;
   overflow: hidden;
+  display: flex;
+  align-items: stretch;
 }
 .embed-content {
   flex: 1;
@@ -605,72 +612,6 @@ onUnmounted(() => {
   padding: 0 0 6px;
 }
 
-/* ── 产品概览区 ── */
-.product-overview {
-  display: flex;
-  gap: 8px;
-  padding: 6px 10px;
-  align-items: center;
-  border-bottom: 1px solid #f0f0f0;
-}
-
-.overview-thumb {
-  width: 48px;
-  height: 48px;
-  border-radius: 4px;
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.overview-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.overview-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #333;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.4;
-}
-
-.overview-supplier {
-  font-size: 11px;
-  color: #999;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.4;
-}
-
-.overview-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 1px;
-}
-
-.view-count {
-  font-size: 11px;
-  color: #888;
-  white-space: nowrap;
-}
-
-.dwell-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 11px;
-  color: #c9975c;
-  white-space: nowrap;
-}
-
 /* ── 主 Tab 栏 ── */
 .main-tabs {
   display: flex;
@@ -720,21 +661,5 @@ onUnmounted(() => {
 .content-area::-webkit-scrollbar-thumb {
   background: #ddd;
   border-radius: 2px;
-}
-
-/* ── 头像栈 ── */
-.avatar-stack { display: flex; align-items: center; margin-left: auto; flex-shrink: 0; }
-.avatar-dot {
-  width: 20px; height: 20px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 9px; font-weight: 600; color: #fff;
-  border: 1.5px solid #f5f6f8; flex-shrink: 0;
-}
-.avatar-dot:not(:first-child) { margin-left: -6px; }
-.avatar-more {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; border-radius: 50%;
-  background: #e0e0e0; color: #999; font-size: 9px; font-weight: 500;
-  border: 1.5px solid #f5f6f8; margin-left: -6px; flex-shrink: 0;
 }
 </style>
