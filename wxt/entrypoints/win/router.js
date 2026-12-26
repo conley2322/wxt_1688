@@ -13,6 +13,16 @@ const routes = [
     component: () => import('./pages/supplier/comment.vue'),
   },
   {
+    path: '/supplier-products',
+    name: 'supplierProducts',
+    component: () => import('./pages/supplier/products.vue'),
+  },
+  {
+    path: '/supplier-chat',
+    name: 'supplierChat',
+    component: () => import('./pages/supplier/chat.vue'),
+  },
+  {
     path: '/analysis',
     name: 'analysis',
     component: () => import('./pages/analysis/index.vue'),

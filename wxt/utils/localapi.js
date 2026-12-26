@@ -1394,6 +1394,38 @@ async function route(path, method, body, query) {
     const limit = Math.max(1, parseInt(query.limit) || 300)
     return ok(list.slice(-limit))
   }
+  // GET /api/v1/suppliers/viewed-products?name=xx&exclude=offerId — 该供应商下我看过的其他商品
+  if (path === '/api/v1/suppliers/viewed-products' && method === 'GET') {
+    const name = decodeURIComponent(query.name || '')
+    const exclude = String(query.exclude || '')
+    if (!name) return ok([])
+    const [products, records] = await Promise.all([db.all('products'), db.all('view_records')])
+    const viewed = new Map()
+    for (const r of records) {
+      if (!r.offer_id) continue
+      const cur = viewed.get(r.offer_id) || { count: 0, dwell: 0, last: 0 }
+      cur.count++
+      cur.dwell += (r.duration || 0)
+      cur.last = Math.max(cur.last, r.viewed_at || 0)
+      viewed.set(r.offer_id, cur)
+    }
+    const list = products
+      .filter(p => p.offer_id !== exclude && viewed.has(p.offer_id) && sameSupplierName(p.supplier_name || '', name))
+      .map(p => {
+        const v = viewed.get(p.offer_id)
+        return {
+          offer_id: p.offer_id,
+          title: p.title || p.offer_id,
+          main_img_url: p.main_img_url || '',
+          supplier_name: p.supplier_name || '',
+          view_count: v.count,
+          dwell_seconds: v.dwell,
+          last_viewed_at: v.last,
+        }
+      })
+      .sort((a, b) => b.last_viewed_at - a.last_viewed_at)
+    return ok(list)
+  }
   // GET /api/v1/suppliers/stats?name=xx — 供应商维度聚合数据（IM 信息页 + 管理后台数据概览）
   if (path === '/api/v1/suppliers/stats' && method === 'GET') {
     const name = decodeURIComponent(query.name || '')

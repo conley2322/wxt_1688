@@ -1,13 +1,12 @@
 <!-- win/App.vue - 重构后主布局 -->
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApiStore } from '@/stores/api/api.js'
 import { useDomStore } from '@/stores/dom.js'
 import { api as dataApi } from '@/utils/dataClient.js'
 import stopLoading from '@/utils/stopLoading.js'
-
-
+import WinOverview from './components/WinOverview.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,6 +14,9 @@ const store = useApiStore()
 const domStore = useDomStore()
 const viewerStats = ref([])
 const productDom = ref({})
+// 供应商地址：优先详细地址，没有则显示详情页采集的简略地址
+const supplierAddress = ref('')
+const supplierBriefAddress = ref('')
 // ── 详情页停留计时（借鉴 time-tracker-4-browser 的机制，MIT）：
 //    页面每秒累加、每 5 秒把增量落库（关页/崩溃最多丢 5 秒，不存在关页时一次性总结报）；
 //    暂停条件（任一即暂停）：页面不可见、浏览器窗口失焦（用户在别的窗口干活）、
@@ -88,12 +90,31 @@ setInterval(() => {
   // 每 5 秒增量落库一次：关页瞬间 runtime 消息不可靠，靠周期上报保证时长不丢（最多丢最后 5 秒）
   if (dwellSeconds.value - reportedDwell >= 5) reportDwell()
 }, 1000)
+const MAIN_TABS = [
+  { key: 'product', label: '商品', path: '/product' },
+  { key: 'supplier', label: '供应商', path: '/supplier' },
+  { key: 'analysis', label: '数据', path: '/analysis' },
+  { key: 'other', label: '其他品', path: '/supplier-products' },
+  { key: 'chat', label: '聊天', path: '/supplier-chat' },
+]
 const currentTab = computed(() => {
   if (route.path.startsWith('/product')) return 'product'
+  if (route.path.startsWith('/supplier-products')) return 'other'
+  if (route.path.startsWith('/supplier-chat')) return 'chat'
   if (route.path.startsWith('/supplier')) return 'supplier'
   if (route.path.startsWith('/analysis')) return 'analysis'
   return 'product'
 })
+async function loadSupplierProfile(name) {
+  if (!name) return
+  try {
+    const res = await dataApi(`/api/v1/suppliers/profile?name=${encodeURIComponent(name)}`, 'GET')
+    if (res?.code === 200 && res.data) {
+      if (res.data.address) supplierAddress.value = res.data.address
+      if (res.data.brief_address) supplierBriefAddress.value = res.data.brief_address
+    }
+  } catch {}
+}
 // ── 挂载时从页面抓取真实数据 ──
 onMounted(async () => {
   console.log('App mounted win页面')
@@ -120,6 +141,10 @@ onMounted(async () => {
   store.currentOfferId = data.productId
   store.currentSupplierName = data.CompanyName || ''
   store.currentSupplierMemberId = data.memberId || ''
+  // 先用详情页 DOM/内嵌脚本立即拿到简略地址，随后读已落库档案补详细地址
+  supplierAddress.value = data.CompanyAddress || ''
+  supplierBriefAddress.value = data.BriefAddress || ''
+  loadSupplierProfile(data.CompanyName || '')
 
     try {
     // 上传浏览记录（后端自动处理商品入库 + 字段补充）
@@ -143,7 +168,9 @@ onMounted(async () => {
 
     // 自动创建供应商（后台静默），顺带保存详情页采集到的详细地址与简略地址（所在地区）
     if (data.CompanyName) {
-      store.createSupplier(data.CompanyName, data.memberId, data.CompanyAddress || '', data.BriefAddress || '').catch(() => {})
+      store.createSupplier(data.CompanyName, data.memberId, data.CompanyAddress || '', data.BriefAddress || '')
+        .then(() => loadSupplierProfile(data.CompanyName))
+        .catch(() => {})
     }
 
     // 采集卖家登录 ID → 店铺公司名 映射（旺旺客服页据此把会话对应到真实供应商）
@@ -167,11 +194,8 @@ onMounted(async () => {
 
 // ── 导航到 Tab ──
 function goToTab(tab) {
-  switch (tab) {
-    case 'product': router.push('/product'); break
-    case 'supplier': router.push('/supplier'); break
-    case 'analysis': router.push('/analysis'); break
-  }
+  const item = MAIN_TABS.find(t => t.key === tab)
+  if (item) router.push(item.path)
 }
 
 // ── 浏览次数汇总 ──
@@ -197,15 +221,19 @@ const viewerAvatars = computed(() =>
   }))
 )
 
-// ── 左侧嵌入面板：固定不随详情页滚动，展开宽度贴合屏幕左边到主内容的留白 ──
+// ── 左侧嵌入面板：大屏固定左侧；小屏（左侧留白不足）展开时改为插入页面顶部横向展示 ──
 const dockEl = ref(null)
+const embedEl = ref(null)
 const expanded = ref(false)
 const dockTop = ref(64)
 const dockWidth = ref(320)
+const compactMode = ref(false)
+const compactSlotEl = ref(null)
 const DOCK_MIN_WIDTH = 260
 const DOCK_MAX_WIDTH = 460
 const dockTimers = []
 let dockResizeObserver = null
+let compactSlotNode = null
 
 function findMainContentEl() {
   return document.querySelector('#shopNavigation')
@@ -214,9 +242,37 @@ function findMainContentEl() {
     || null
 }
 
+// 小屏横向嵌入的占位容器：插在 1688 内容区最上方（红框位置），页面内容整体下移
+function ensureCompactSlot() {
+  if (!compactSlotNode) {
+    compactSlotNode = document.createElement('div')
+    compactSlotNode.id = 'alocs-win-compact-slot'
+  }
+  const contentEl = document.querySelector('#content')
+  const parent = contentEl || document.querySelector('#shopNavigation')?.parentElement
+  if (!parent) return
+  if (compactSlotNode.parentElement !== parent) {
+    parent.insertBefore(compactSlotNode, parent.firstElementChild)
+  }
+  if (compactSlotEl.value !== compactSlotNode) compactSlotEl.value = compactSlotNode
+}
+
+function removeCompactSlot() {
+  if (!compactSlotNode) return
+  const node = compactSlotNode
+  compactSlotNode = null
+  compactSlotEl.value = null
+  nextTick(() => node.remove())
+}
+
 function updateDockLayout() {
   const mainEl = findMainContentEl()
   const mainLeft = mainEl ? Math.max(0, Math.round(mainEl.getBoundingClientRect().left)) : 0
+  // 左侧留白不足（主内容 left < 260）→ 展开改为顶部横向嵌入，避免挡住主图
+  const compact = !!mainEl && mainLeft < DOCK_MIN_WIDTH
+  if (compact !== compactMode.value) compactMode.value = compact
+  if (compact) ensureCompactSlot()
+  else removeCompactSlot()
   // 宽度 = 屏幕左边到主内容（主图区域）的留白距离；过窄保底、过宽封顶
   dockWidth.value = mainLeft >= DOCK_MIN_WIDTH
     ? Math.min(mainLeft, DOCK_MAX_WIDTH)
@@ -235,7 +291,9 @@ function onDockKeydown(e) {
 }
 function onDockOutsideClick(e) {
   if (!expanded.value) return
-  if (dockEl.value && !dockEl.value.contains(e.target)) expanded.value = false
+  const inDock = dockEl.value && dockEl.value.contains(e.target)
+  const inEmbed = embedEl.value && embedEl.value.contains(e.target)
+  if (!inDock && !inEmbed) expanded.value = false
 }
 
 onMounted(() => {
@@ -255,12 +313,47 @@ onUnmounted(() => {
   document.removeEventListener('mousedown', onDockOutsideClick)
   dockTimers.forEach(t => clearTimeout(t))
   if (dockResizeObserver) { dockResizeObserver.disconnect(); dockResizeObserver = null }
+  removeCompactSlot()
 })
 
 </script>
 
 <template>
+  <!-- 小屏展开态：横向嵌入 1688 内容区顶部红框位置，页面内容整体下移、不遮挡主图 -->
+  <Teleport v-if="compactMode && expanded && compactSlotEl" :to="compactSlotEl">
+    <div ref="embedEl" class="embed-panel">
+      <div class="embed-main">
+        <WinOverview
+          :product="productDom"
+          :view-count="totalViewCount"
+          :dwell-text="dwellText"
+          :viewer-avatars="viewerAvatars"
+          :address="supplierAddress"
+          :brief-address="supplierBriefAddress"
+          compact
+        />
+      </div>
+      <div class="embed-content">
+        <div class="embed-tabs">
+          <span
+            v-for="tab in MAIN_TABS"
+            :key="tab.key"
+            class="embed-tab"
+            :class="{ active: currentTab === tab.key }"
+            @click="goToTab(tab.key)"
+          >{{ tab.label }}</span>
+          <button type="button" class="embed-collapse" title="收起（Esc）" @click="expanded = false">收起 «</button>
+        </div>
+        <div class="embed-body">
+          <router-view />
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 大屏左侧固定面板 / 小屏收起窄条 -->
   <aside
+    v-if="!compactMode || !expanded"
     ref="dockEl"
     class="win-dock"
     :class="{ expanded }"
@@ -284,49 +377,33 @@ onUnmounted(() => {
         <button type="button" class="dock-collapse" title="收起（Esc）" @click="expanded = false">«</button>
       </div>
       <div class="dock-body">
-    <!-- 产品概览区：左图右信息 -->
-    <div class="product-overview">
-      <img class="overview-thumb" :src="productDom.imageUrl" alt="" />
-      <div class="overview-info">
-        <div class="overview-title" :title="productDom.title">{{ productDom.title }}</div>
-        <div class="overview-supplier" :title="productDom.CompanyName">{{ productDom.CompanyName }}
-        </div>
-        <div class="overview-stats">
-          <span class="view-count">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            {{ totalViewCount }}次
-          </span>
-          <span class="dwell-count" title="本次在详情页的停留时长">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            {{ dwellText }}
-          </span>
-          <span class="avatar-stack">
-            <span
-              v-for="(v, i) in viewerAvatars.slice(0, 3)"
-              :key="i"
-              class="avatar-dot"
-              :style="{ background: v.color, zIndex: viewerAvatars.length - i }"
-              :title="v.tooltip"
-            >{{ v.initial }}</span>
-            <span v-if="viewerAvatars.length > 3" class="avatar-more">+{{ viewerAvatars.length - 3 }}</span>
+        <!-- 产品概览区：左图右信息 -->
+        <WinOverview
+          :product="productDom"
+          :view-count="totalViewCount"
+          :dwell-text="dwellText"
+          :viewer-avatars="viewerAvatars"
+          :address="supplierAddress"
+          :brief-address="supplierBriefAddress"
+        />
+
+        <!-- 主 Tab 栏 -->
+        <div class="main-tabs">
+          <span
+            v-for="tab in MAIN_TABS"
+            :key="tab.key"
+            class="main-tab"
+            :class="{ active: currentTab === tab.key }"
+            @click="goToTab(tab.key)"
+          >
+            {{ tab.label }}
           </span>
         </div>
-      </div>
-    </div>
 
-    <!-- 主 Tab 栏 -->
-    <div class="main-tabs">
-      <span
-        v-for="tab in [{ key: 'product', label: '商品' }, { key: 'supplier', label: '供应商' }, { key: 'analysis', label: '数据' }]"
-        :key="tab.key" class="main-tab" :class="{ active: currentTab === tab.key }" @click="goToTab(tab.key)">
-        {{ tab.label }}
-      </span>
-    </div>
-
-    <!-- 内容区 -->
-    <div class="content-area">
-      <router-view />
-    </div>
+        <!-- 内容区 -->
+        <div class="content-area">
+          <router-view />
+        </div>
       </div>
     </div>
   </aside>
@@ -414,6 +491,106 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* ── 小屏横向嵌入面板（插入页面顶部红框位置）── */
+.embed-panel {
+  height: 160px;
+  margin: 8px 12px 10px;
+  background: #fff;
+  border: 1px solid #e6e8ec;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  display: flex;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: #333;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+.embed-main {
+  width: 252px;
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-right: 1px solid #f0f0f0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.embed-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.embed-tabs {
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid #f0f0f0;
+}
+.embed-tab {
+  position: relative;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #666;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 4px;
+  transition: color 0.15s;
+}
+.embed-tab:hover {
+  color: #1677ff;
+}
+.embed-tab.active {
+  color: #1677ff;
+  font-weight: 600;
+}
+.embed-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 2px;
+  background: #1677ff;
+  border-radius: 2px;
+}
+.embed-collapse {
+  margin-left: auto;
+  border: 1px solid #e6e8ec;
+  background: #fff;
+  color: #666;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.embed-collapse:hover {
+  background: #f5f5f5;
+  color: #333;
+}
+.embed-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
+.embed-body :deep(.analysis-page) {
+  min-height: 0;
+  padding: 0;
+  gap: 8px;
+}
+.embed-body :deep(.comment-page) {
+  height: auto;
+}
+.embed-body :deep(.others-wrap) {
+  overflow: visible;
+  padding: 0 0 6px;
 }
 
 /* ── 产品概览区 ── */
