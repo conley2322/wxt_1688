@@ -1,8 +1,7 @@
 <!-- win/App.vue - 重构后主布局 -->
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import DraggableWindow from './components/DraggableWindow.vue'
 import { useApiStore } from '@/stores/api/api.js'
 import { useDomStore } from '@/stores/dom.js'
 import { api as dataApi } from '@/utils/dataClient.js'
@@ -198,10 +197,93 @@ const viewerAvatars = computed(() =>
   }))
 )
 
+// ── 左侧嵌入面板：固定不随详情页滚动，展开宽度贴合屏幕左边到主内容的留白 ──
+const dockEl = ref(null)
+const expanded = ref(false)
+const dockTop = ref(64)
+const dockWidth = ref(320)
+const DOCK_MIN_WIDTH = 260
+const DOCK_MAX_WIDTH = 460
+const dockTimers = []
+let dockResizeObserver = null
+
+function findMainContentEl() {
+  return document.querySelector('#shopNavigation')
+    || document.querySelector('[class*="gallery"]')
+    || document.querySelector('#productTitle')
+    || null
+}
+
+function updateDockLayout() {
+  const mainEl = findMainContentEl()
+  const mainLeft = mainEl ? Math.max(0, Math.round(mainEl.getBoundingClientRect().left)) : 0
+  // 宽度 = 屏幕左边到主内容（主图区域）的留白距离；过窄保底、过宽封顶
+  dockWidth.value = mainLeft >= DOCK_MIN_WIDTH
+    ? Math.min(mainLeft, DOCK_MAX_WIDTH)
+    : DOCK_MIN_WIDTH
+  const contentEl = document.querySelector('#content')
+  const top = contentEl ? Math.round(contentEl.getBoundingClientRect().top) : 64
+  dockTop.value = Math.min(Math.max(0, top), 200)
+  if (mainEl && !dockResizeObserver && typeof ResizeObserver !== 'undefined') {
+    dockResizeObserver = new ResizeObserver(() => updateDockLayout())
+    dockResizeObserver.observe(mainEl)
+  }
+}
+
+function onDockKeydown(e) {
+  if (e.key === 'Escape' && expanded.value) expanded.value = false
+}
+function onDockOutsideClick(e) {
+  if (!expanded.value) return
+  if (dockEl.value && !dockEl.value.contains(e.target)) expanded.value = false
+}
+
+onMounted(() => {
+  updateDockLayout()
+  window.addEventListener('resize', updateDockLayout)
+  document.addEventListener('keydown', onDockKeydown)
+  document.addEventListener('mousedown', onDockOutsideClick)
+  // 1688 详情页异步渲染，主内容节点稍后才出现，延迟重算几次
+  ;[300, 800, 1500, 3000].forEach(ms => {
+    dockTimers.push(setTimeout(updateDockLayout, ms))
+  })
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', updateDockLayout)
+  document.removeEventListener('keydown', onDockKeydown)
+  document.removeEventListener('mousedown', onDockOutsideClick)
+  dockTimers.forEach(t => clearTimeout(t))
+  if (dockResizeObserver) { dockResizeObserver.disconnect(); dockResizeObserver = null }
+})
+
 </script>
 
 <template>
-  <DraggableWindow title="1688 协作">
+  <aside
+    ref="dockEl"
+    class="win-dock"
+    :class="{ expanded }"
+    :style="{ top: dockTop + 'px', width: (expanded ? dockWidth : 48) + 'px' }"
+  >
+    <button
+      v-if="!expanded"
+      type="button"
+      class="dock-strip"
+      title="展开 1688 协作"
+      @click="expanded = true"
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+      <span class="dock-strip-text">1688 协作</span>
+    </button>
+    <div v-else class="dock-panel">
+      <div class="dock-head">
+        <span class="dock-title">1688 协作</span>
+        <button type="button" class="dock-collapse" title="收起（Esc）" @click="expanded = false">«</button>
+      </div>
+      <div class="dock-body">
     <!-- 产品概览区：左图右信息 -->
     <div class="product-overview">
       <img class="overview-thumb" :src="productDom.imageUrl" alt="" />
@@ -245,10 +327,95 @@ const viewerAvatars = computed(() =>
     <div class="content-area">
       <router-view />
     </div>
-  </DraggableWindow>
+      </div>
+    </div>
+  </aside>
 </template>
 
 <style scoped>
+/* ── 左侧嵌入面板（固定不随详情页滚动）── */
+.win-dock {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  z-index: 2147483647;
+  background: #fff;
+  border-right: 1px solid #e8e8e8;
+  box-shadow: 2px 0 12px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+  box-sizing: border-box;
+  color: #333;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+.win-dock.expanded {
+  box-shadow: 4px 0 24px rgba(0, 0, 0, 0.12);
+}
+.dock-strip {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #fff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 0;
+  color: #666;
+  transition: background 0.15s, color 0.15s;
+}
+.dock-strip:hover {
+  background: #fff7f0;
+  color: #ff6a00;
+}
+.dock-strip-text {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: inherit;
+}
+.dock-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dock-head {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid #f0f0f0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #333;
+}
+.dock-collapse {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: #999;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.dock-collapse:hover {
+  background: #f5f5f5;
+  color: #333;
+}
+.dock-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 /* ── 产品概览区 ── */
 .product-overview {
   display: flex;
