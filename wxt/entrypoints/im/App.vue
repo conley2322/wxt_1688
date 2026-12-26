@@ -317,6 +317,8 @@ const currentBriefAddress = computed(() => cleanAddress(supplierProfile.value?.b
 const currentAddress = computed(() => currentDetailAddress.value || currentBriefAddress.value || '')
 const currentAddressIsBrief = computed(() => !currentDetailAddress.value && !!currentBriefAddress.value)
 const infoGroups = computed(() => groupFactoryInfo(profileInfo.value))
+// 工商主体资质信息（进入店铺主页自动采集，存入 suppliers.business_info）
+const businessInfoGroups = computed(() => groupFactoryInfo(supplierProfile.value?.business_info || null))
 
 function fmtTs(ts) {
   if (!ts) return ''
@@ -823,21 +825,27 @@ watch(aiKey, () => {
       <!-- 信息页（供应商档案基础信息） -->
       <div v-show="activePage === 'info'" class="page">
         <div class="sec">
-          <div class="page-row-title">供应商信息 <span class="sec-tip">（来自旺旺「档案」，自动保存）</span></div>
+          <div class="page-row-title">供应商信息 <span class="sec-tip">（来自旺旺「档案」/ 工商主体资质，自动保存）</span></div>
           <template v-if="supplierName">
             <div class="info-row"><span class="info-key">公司名称</span><span class="info-val strong">{{ supplierName }}</span></div>
             <div v-if="currentAddress" class="info-row"><span class="info-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span><span class="info-val" :title="currentAddressIsBrief ? `简略地址（详情页所在地区）：${currentAddress}` : currentAddress">{{ currentAddress }}</span></div>
             <div v-if="profileYear" class="info-row"><span class="info-key">年限</span><span class="info-val">{{ profileYear }}</span></div>
             <div v-if="profileLoginIds.length" class="info-row"><span class="info-key">登录 ID</span><span class="info-val">{{ profileLoginIds.join(' / ') }}</span></div>
-            <template v-if="infoGroups.length">
+            <template v-if="infoGroups.length || businessInfoGroups.length">
               <div v-for="g in infoGroups" :key="g.key" class="info-group">
                 <div class="info-group-title">{{ g.label }}</div>
                 <div v-for="r in g.rows" :key="r.key" class="info-row">
                   <span class="info-key">{{ r.key }}</span><span class="info-val" :title="r.value">{{ r.value }}</span>
                 </div>
               </div>
+              <div v-for="g in businessInfoGroups" :key="'biz-' + g.key" class="info-group">
+                <div class="info-group-title">{{ g.label }} <span class="sec-tip">（来自主体资质）</span></div>
+                <div v-for="r in g.rows" :key="'biz-' + r.key" class="info-row">
+                  <span class="info-key">{{ r.key }}</span><span class="info-val" :title="r.value">{{ r.value }}</span>
+                </div>
+              </div>
             </template>
-            <div v-else class="empty-tip">档案信息待读取：切到该会话点一次旺旺「档案」Tab 后自动保存</div>
+            <div v-else class="empty-tip">档案信息待读取：切到该会话点一次旺旺「档案」Tab 后自动保存；进入店铺主页会自动采集工商主体资质信息</div>
             <div v-if="profileUpdatedAt" class="info-updated">档案更新于 {{ fmtProfileTime(profileUpdatedAt) }}</div>
           </template>
           <div v-else class="empty-tip">未识别供应商，无法读取档案</div>

@@ -506,6 +506,9 @@ async function loadSupplierProfile(name) {
 const factoryMeta = computed(() => supProfile.value || currentGroup.value?.archive || null)
 const factoryInfo = computed(() => factoryMeta.value?.archive_info || factoryMeta.value?.info || null)
 const factoryRows = computed(() => groupFactoryInfo(factoryInfo.value))
+// 工商主体资质信息（店铺主页自动采集）
+const businessInfo = computed(() => factoryMeta.value?.business_info || currentGroup.value?.archive?.business_info || null)
+const businessRows = computed(() => groupFactoryInfo(businessInfo.value))
 // 工厂地址：优先详细地址（档案接口/分组接口），没有则回退详情页采集的简略地址
 const currentDetailAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
 const currentBriefAddress = computed(() => factoryMeta.value?.brief_address || currentGroup.value?.archive?.brief_address || '')
@@ -892,7 +895,7 @@ async function deleteSupplier(name) {
           <div class="f-head">
             <div class="f-title">
               工厂信息
-              <span class="f-sub">（来自旺旺「档案」，自动保存）</span>
+              <span class="f-sub">（来自旺旺「档案」/ 工商主体资质，自动保存）</span>
             </div>
             <div class="f-meta">
               <span v-if="factoryMeta?.year">年限 {{ factoryMeta.year }}</span>
@@ -907,7 +910,7 @@ async function deleteSupplier(name) {
           </div>
           <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页会采集所在地区，打开店铺页或旺旺「档案」可采集详细地址）</div>
 
-          <template v-if="factoryRows.length">
+          <template v-if="factoryRows.length || businessRows.length">
             <div v-for="g in factoryRows" :key="g.key" class="f-group">
               <div class="f-group-title">{{ g.label }}</div>
               <div class="f-grid">
@@ -917,10 +920,19 @@ async function deleteSupplier(name) {
                 </div>
               </div>
             </div>
+            <div v-for="g in businessRows" :key="'biz-' + g.key" class="f-group">
+              <div class="f-group-title">{{ g.label }} <span class="f-sub">（来自主体资质，自动保存）</span></div>
+              <div class="f-grid">
+                <div v-for="r in g.rows" :key="'biz-' + r.key" class="f-item">
+                  <span class="f-key">{{ r.key }}</span>
+                  <span class="f-val" :title="r.value">{{ r.value }}</span>
+                </div>
+              </div>
+            </div>
           </template>
           <div v-else class="pane-empty">
             暂无工厂信息。在客服页切到该供应商的会话，插件会自动读取旺旺「档案」并保存；
-            读取时需点一次原生「档案」Tab，之后这里和客服页「信息」页都会显示。
+            进入该供应商店铺主页会自动采集工商主体资质信息，之后这里和客服页「信息」页都会显示。
           </div>
         </div>
 
