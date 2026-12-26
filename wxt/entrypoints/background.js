@@ -10,6 +10,50 @@ const ALARM_NAME = 'alocs-sync'
 const ADAPT_RULES_ALARM = 'alocs-adapt-rules'
 const aiCtrls = new Map()
 
+function decodeHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+}
+
+function decodeJsonString(s) {
+  try { return JSON.parse('"' + s + '"') } catch { return String(s || '') }
+}
+
+// 从 1688 工厂页（www.1688.com/factory/b2b-xxx.html）HTML 提取公司名与工厂地址：
+// 工厂页是服务端渲染，正文 JSON 含 factoryDetailedAddress / companyNameCn
+function parseFactoryInfo(html) {
+  const text = String(html || '')
+  const pickJson = (re) => {
+    const m = text.match(re)
+    return m ? decodeHtmlEntities(decodeJsonString(m[1])).trim() : ''
+  }
+  let address = pickJson(/"factoryDetailedAddress"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+  if (!address) {
+    const m = text.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)
+    if (m) {
+      const desc = decodeHtmlEntities(m[1])
+      const am = desc.match(/地址([^,，]{4,80})/)
+      if (am) address = am[1].trim()
+    }
+  }
+  let name = pickJson(/"companyNameCn"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+  if (!name) {
+    const t = text.match(/<title>([^<]+)<\/title>/i)
+    if (t) name = decodeHtmlEntities(t[1]).split('-')[0].trim()
+  }
+  return { address, name }
+}
+
+async function fetchFactoryInfo(url) {
+  if (!/^https?:\/\/([a-z0-9-]+\.)?1688\.com\//i.test(String(url || ''))) {
+    throw new Error('非法工厂页地址')
+  }
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  return parseFactoryInfo(await res.text())
+}
+
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === 'local-api') {
@@ -35,6 +79,13 @@ export default defineBackground(() => {
     if (message?.type === 'ai-abort') {
       aiCtrls.get(message.requestId)?.abort()
       sendResponse({ code: 200 })
+      return true
+    }
+    // 旺旺客服页：由 background 请求 1688 工厂页并解析工厂地址（content script 不能跨域）
+    if (message?.type === 'fetch-factory-info') {
+      fetchFactoryInfo(message.url)
+        .then(data => sendResponse({ code: 200, data }))
+        .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
     }
     // 1688 页面打开时通知检查远程适配规则（6 小时内只查一次）

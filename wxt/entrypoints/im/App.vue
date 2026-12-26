@@ -136,8 +136,10 @@ async function resolveSupplier() {
   supplierName.value = ''
   resolveSource.value = ''
   archiveInfo.value = null
+  factoryAddress.value = ''
   const headerName = loginId.value
   if (!headerName) return
+  collectFactoryAddress(headerName)
   const isEntryConv = headerName === entryHeaderName.value
 
   // 0. 会话内已读过档案 → 直接用（不重复点击原生 Tab）
@@ -256,6 +258,46 @@ async function loadSupplierStats(name) {
 // ── 已保存的供应商档案（旺旺「档案」落库内容）──
 // 实时读取只在本会话首次切到时发生；已存档案保证任何会话、任何时候都能看到工厂信息
 const supplierProfile = ref(null)
+const factoryAddress = ref('')
+const factoryAddressTried = new Set()
+
+// 等主世界桥接的当前会话「进厂」工厂页 URL（data-alocs-im-factory-for 对齐当前会话名）
+async function waitFactoryUrl(headerName) {
+  for (let i = 0; i < 40; i++) {
+    const url = document.documentElement.dataset.alocsImFactoryUrl || ''
+    const forName = document.documentElement.dataset.alocsImFactoryFor || ''
+    if (url && forName === headerName) return url
+    await new Promise(r => setTimeout(r, 200))
+  }
+  return ''
+}
+
+// 旺旺聊天页网络请求与原生「档案」Tab 都没有地址；改为打开「进厂」对应的工厂页
+// （服务端渲染 HTML 内含 factoryDetailedAddress），由 background 拉取解析后写入供应商地址
+async function collectFactoryAddress(headerName) {
+  const url = await waitFactoryUrl(headerName)
+  if (!url || factoryAddressTried.has(headerName + '|' + url)) return
+  factoryAddressTried.add(headerName + '|' + url)
+  try {
+    const res = await browser.runtime.sendMessage({ type: 'fetch-factory-info', url })
+    const data = res?.code === 200 ? res.data : null
+    const addr = String(data?.address || '').trim()
+    if (!addr) return
+    let name = supplierName.value || archiveInfo.value?.companyName || ''
+    for (let i = 0; i < 15 && !name; i++) {
+      await new Promise(r => setTimeout(r, 200))
+      name = supplierName.value || archiveInfo.value?.companyName || ''
+    }
+    if (!name) name = data?.name || ''
+    if (!name) return
+    await api('/api/v1/suppliers', 'POST', { name, address: addr }).catch(() => {})
+    if (name === supplierName.value) factoryAddress.value = addr
+    console.log('[alocs:im] 已采集工厂地址:', name, addr)
+  } catch (e) {
+    console.warn('[alocs:im] 工厂地址采集失败', e)
+  }
+}
+
 async function loadSupplierProfile(name) {
   supplierProfile.value = null
   if (!name) return
@@ -269,6 +311,7 @@ const profileInfo = computed(() => archiveInfo.value?.info || supplierProfile.va
 const profileYear = computed(() => archiveInfo.value?.year || supplierProfile.value?.year || '')
 const profileLoginIds = computed(() => supplierProfile.value?.loginIds || [])
 const profileUpdatedAt = computed(() => supplierProfile.value?.profile_updated_at || '')
+const currentAddress = computed(() => factoryAddress.value || supplierProfile.value?.address || '')
 const infoGroups = computed(() => groupFactoryInfo(profileInfo.value))
 
 function fmtTs(ts) {
@@ -779,6 +822,7 @@ watch(aiKey, () => {
           <div class="page-row-title">供应商信息 <span class="sec-tip">（来自旺旺「档案」，自动保存）</span></div>
           <template v-if="supplierName">
             <div class="info-row"><span class="info-key">公司名称</span><span class="info-val strong">{{ supplierName }}</span></div>
+            <div v-if="currentAddress" class="info-row"><span class="info-key">工厂地址</span><span class="info-val" :title="currentAddress">{{ currentAddress }}</span></div>
             <div v-if="profileYear" class="info-row"><span class="info-key">年限</span><span class="info-val">{{ profileYear }}</span></div>
             <div v-if="profileLoginIds.length" class="info-row"><span class="info-key">登录 ID</span><span class="info-val">{{ profileLoginIds.join(' / ') }}</span></div>
             <template v-if="infoGroups.length">

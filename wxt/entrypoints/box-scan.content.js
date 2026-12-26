@@ -105,6 +105,52 @@ export default defineContentScript({
     if (location.pathname.startsWith('/app/ocms-fusion-components-1688/')) {
       console.log('[box:scan] IM 页：启动会话 loginId 桥接')
       const fiberKey = el => Object.keys(el).find(k => k.startsWith('__reactFiber'))
+
+      // 旺旺「进厂」按钮点击时用 window.open 打开工厂页（www.1688.com/factory/b2b-xxx.html），
+      // 页面网络请求本身不含地址；这里在主世界临时接管 window.open、触发点击拿到 URL（不真开新标签），
+      // 交给隔离世界请求工厂页 HTML 解析地址
+      let lastFactoryKey = ''
+      let factoryProbing = false
+      async function probeFactoryUrl(frame, doc, loginId) {
+        if (factoryProbing) return
+        const btn = doc.querySelector('.conversation-header .go-shop')
+        const container = doc.querySelector('.conversation-header .go-shop-container')
+        if (!btn || !container) return
+        const clone = container.cloneNode(true)
+        clone.querySelectorAll('[class*="go-"]').forEach((el) => {
+          if (!/container/i.test(String(el.className))) el.remove()
+        })
+        const headerName = clone.textContent.trim()
+        if (!headerName) return
+        const key = loginId + '|' + headerName
+        if (key === lastFactoryKey) return
+        factoryProbing = true
+        try {
+          const w = frame.contentWindow
+          if (!w) return
+          let captured = ''
+          const origOpen = w.open
+          try {
+            w.open = (...args) => {
+              const u = String(args[0] || '')
+              if (!captured && /^https?:\/\//.test(u)) captured = u
+              return null
+            }
+            btn.click()
+            await new Promise(r => setTimeout(r, 150))
+          } finally {
+            try { w.open = origOpen } catch {}
+          }
+          if (!captured) return
+          lastFactoryKey = key
+          document.documentElement.dataset.alocsImFactoryUrl = captured
+          document.documentElement.dataset.alocsImFactoryFor = headerName
+          console.log('[box:scan] IM 工厂页地址已捕获:', headerName, '→', captured)
+        } catch {} finally {
+          factoryProbing = false
+        }
+      }
+
       setInterval(() => {
         try {
           const frame = document.querySelector('iframe.layout-iframe')
@@ -112,17 +158,19 @@ export default defineContentScript({
           const hdr = doc && doc.querySelector('.conversation-header')
           if (!hdr) return
           const fk = fiberKey(hdr)
-          if (!fk) return
-          let fiber = hdr[fk]
           let loginId = ''
-          for (let i = 0; i < 12 && fiber; i++) {
-            const p = fiber.memoizedProps
-            if (p && typeof p.sNick === 'string' && p.sNick) { loginId = p.sNick; break }
-            fiber = fiber.return
+          if (fk) {
+            let fiber = hdr[fk]
+            for (let i = 0; i < 12 && fiber; i++) {
+              const p = fiber.memoizedProps
+              if (p && typeof p.sNick === 'string' && p.sNick) { loginId = p.sNick; break }
+              fiber = fiber.return
+            }
           }
           if (loginId) {
             document.documentElement.dataset.alocsImLoginId = loginId
           }
+          probeFactoryUrl(frame, doc, loginId)
         } catch {}
       }, 1500)
 
