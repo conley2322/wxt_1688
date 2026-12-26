@@ -48,6 +48,21 @@ export const useDomStore = defineStore('dom', () => {
     return ''
   }
 
+  // 从详情页内嵌启动脚本提取卖家所在地（如 "location":"广东省阳江市"）
+  // 新版详情页正文不再展示地址，但启动数据里仍带卖家所在省市；鼠标悬停店铺名面板的「所在地区」同源
+  function extractSellerLocation() {
+    try {
+      const scripts = document.querySelectorAll('script')
+      for (const s of scripts) {
+        const txt = s.textContent || ''
+        if (!txt.includes('"location"')) continue
+        const m = txt.match(/"location"\s*:\s*"([^"]{2,40})"/)
+        if (m && m[1]) return m[1].trim()
+      }
+    } catch { }
+    return ''
+  }
+
   async function get_dom_all_data() {
     console.log('get_dom_all_data: 开始 获取页面数据');
     try {
@@ -96,6 +111,7 @@ export const useDomStore = defineStore('dom', () => {
         || archiveOrdinaryFactoryAddress1?.innerText
         || archiveOrdinaryFactoryAddress2?.innerText
         || archiveOrdinaryFactoryAddress3?.innerText
+        || extractSellerLocation()
         || extractAddressByText()
 
       // 取元素文本第一行非空行（容器型节点的 innerText 会带「商品库存高稳定」等噪音行）
