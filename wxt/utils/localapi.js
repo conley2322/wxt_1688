@@ -494,6 +494,10 @@ async function route(path, method, body, query) {
           date: label,
           appear: apps.filter(v => v.appeared_at >= dayStart && v.appeared_at < dayStart + DAY).length,
           view: views.filter(v => v.viewed_at >= dayStart && v.viewed_at < dayStart + DAY).length,
+          // 当天浏览次数对应的详情页停留总时长（秒），详情页计时已按增量写入 view_records.duration
+          dwell: views
+            .filter(v => v.viewed_at >= dayStart && v.viewed_at < dayStart + DAY)
+            .reduce((s, v) => s + (v.duration || 0), 0),
         })
       }
       // box2：供应商维度 —— 按供应商名精确匹配，该供应商下我浏览过的商品数（去重）

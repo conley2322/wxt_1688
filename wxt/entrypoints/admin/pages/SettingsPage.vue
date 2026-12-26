@@ -14,6 +14,7 @@ import {
 } from '@/utils/remoteClient.js'
 import { loadAdaptRules, normalizeAdaptRules, DEFAULT_ADAPT_RULES_URL } from '@/utils/adaptRules.js'
 import { DEFAULT_BLOCKED_URLS } from '@/utils/blockedUrls.js'
+import BoxChartPreview from '../components/BoxChartPreview.vue'
 
 const appStore = useAppStore()
 
@@ -140,6 +141,13 @@ async function clearRerankKey() {
 }
 
 const boxDefault = ref('product')
+// 商品卡片趋势图（box1）柱状图样式：dual=双柱（浏览次数 + 停留时长）| line=柱 + 停留时长折线
+const boxChartStyle = ref('dual')
+function setBoxChartStyle(v) {
+  if (boxChartStyle.value === v) return
+  boxChartStyle.value = v
+  autoSave()
+}
 
 // ── 快捷话术管理（客服页聊天面板顶部显示）──
 const DEFAULT_PHRASES = [
@@ -461,11 +469,12 @@ async function onDisconnect() {
 }
 
 onMounted(async () => {
-  const stored = await browser.storage.local.get(['boxDefault', 'toolbarConfig', 'appSettings', 'imQuickPhrases'])
+  const stored = await browser.storage.local.get(['boxDefault', 'boxChartStyle', 'toolbarConfig', 'appSettings', 'imQuickPhrases'])
   aiConfig.value = await getAiConfig()
   aiProvider.value = detectProvider(aiConfig.value.baseUrl)
   rerankConfig.value = await getRerankConfig()
   if (stored.boxDefault) boxDefault.value = stored.boxDefault
+  boxChartStyle.value = stored.boxChartStyle === 'line' ? 'line' : 'dual'
   if (stored.toolbarConfig) Object.assign(toolbarConfig.value, stored.toolbarConfig)
 
   if (stored.appSettings) {
@@ -668,6 +677,7 @@ async function autoSave() {
   await browser.storage.local.set({
     appSettings,
     boxDefault: boxDefault.value,
+    boxChartStyle: boxChartStyle.value,
     toolbarConfig: toolbarConfig.value,
   })
 
@@ -862,6 +872,35 @@ async function autoSave() {
           </el-select>
         </el-form-item>
       </el-form>
+    </el-card>
+
+    <!-- 商品卡片趋势图样式（box1 柱状图：浏览次数 + 详情页停留时长） -->
+    <el-card style="margin-bottom:16px">
+      <template #header>商品卡片趋势图样式（搜索列表卡片 box1，修改后自动保存）</template>
+      <div class="chart-style-options">
+        <button
+          type="button"
+          class="cso-item"
+          :class="{ active: boxChartStyle === 'dual' }"
+          @click="setBoxChartStyle('dual')"
+        >
+          <div class="cso-name">双柱样式</div>
+          <div class="cso-desc">金柱 = 浏览次数，青柱 = 停留时长（右轴）</div>
+        </button>
+        <button
+          type="button"
+          class="cso-item"
+          :class="{ active: boxChartStyle === 'line' }"
+          @click="setBoxChartStyle('line')"
+        >
+          <div class="cso-name">柱 + 时长线</div>
+          <div class="cso-desc">金柱 = 浏览次数，青线 = 停留时长趋势（右轴）</div>
+        </button>
+      </div>
+      <BoxChartPreview :variant="boxChartStyle" />
+      <div class="switch-desc chart-style-tip">
+        停留时长取自商品详情页的停留计时（按天汇总）；选择后刷新 1688 列表页即可生效，悬停预览可查看每日出现 / 浏览 / 停留明细。
+      </div>
     </el-card>
 
     <!-- 快捷话术管理（客服页聊天面板顶部显示） -->
@@ -1123,4 +1162,23 @@ async function autoSave() {
 .pm-add { display: flex; gap: 8px; margin-top: 10px; }
 .pm-input { flex: 1; max-width: 320px; }
 .pm-tip { font-size: 11px; color: #bbb; margin-top: 6px; }
+
+/* 商品卡片趋势图样式选择 + 预览 */
+.chart-style-options { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.cso-item {
+  flex: 1;
+  min-width: 220px;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e4e7ed;
+  border-radius: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s;
+}
+.cso-item:hover { border-color: #c9975c; }
+.cso-item.active { border-color: #c9975c; box-shadow: 0 0 0 2px rgba(201, 151, 92, .15); background: #fffaf3; }
+.cso-name { font-size: 14px; font-weight: 600; color: #303133; margin-bottom: 4px; }
+.cso-desc { font-size: 12px; color: #909399; line-height: 1.5; }
+.chart-style-tip { margin-top: 12px; }
 </style>

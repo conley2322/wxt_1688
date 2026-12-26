@@ -61,7 +61,7 @@ function avatarColor(name) {
   return AVATAR_COLORS[h % AVATAR_COLORS.length]
 }
 
-// ── box1 上下双图：上「出现」面积折线 / 下「浏览」细柱，共享时间轴联动 ──
+// ── box1 上下双图：上「出现」面积折线 / 下「浏览」细柱 + 停留时长，共享时间轴联动 ──
 // 固定展示近 30 天（数据源为近 50 天，前端切片）
 const slicedTimeline = computed(() => {
   const t = info.value?.my_views_timeline
@@ -69,6 +69,22 @@ const slicedTimeline = computed(() => {
 })
 // 近 30 天两个计数任一有记录就显示
 const hasChartData = computed(() => slicedTimeline.value.some(x => x.appear > 0 || x.view > 0))
+
+// 柱状图样式：dual=双柱（浏览次数 + 停留时长）| line=柱 + 停留时长折线；设置页可切换
+const chartStyle = ref('dual')
+
+function fmtDwell(s) {
+  if (!s) return '—'
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return m > 0 ? `${m}分${String(r).padStart(2, '0')}秒` : `${r}秒`
+}
+function fmtDwellShort(s) {
+  if (!s) return '0'
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return m > 0 ? `${m}′${String(r).padStart(2, '0')}″` : `${r}″`
+}
 
 const chartEl = ref(null)
 let chartInstance = null
@@ -87,11 +103,60 @@ function renderChart() {
   // 日期刻度稀疏化：约 5~6 个刻度点
   const labelInterval = Math.floor(timeline.length / 5)
   const hideAxis = { show: false }
+  const isLine = chartStyle.value === 'line'
+  const dwellValues = timeline.map(t => t.dwell || 0)
+  const maxDwell = Math.max(...dwellValues, 1)
+
+  // 下 grid 两个系列：浏览次数固定为柱；停留时长按样式显示为并排柱或折线
+  const bottomSeries = isLine
+    ? [
+        {
+          name: '浏览',
+          type: 'bar',
+          xAxisIndex: 1, yAxisIndex: 1,
+          data: timeline.map(t => t.view),
+          barMaxWidth: 6,
+          itemStyle: { color: '#c9975c', borderRadius: [2, 2, 0, 0] }
+        },
+        {
+          name: '停留',
+          type: 'line',
+          xAxisIndex: 1, yAxisIndex: 2,
+          data: dwellValues,
+          smooth: true,
+          symbol: 'circle',
+          symbolSize: 4,
+          showSymbol: true,
+          lineStyle: { width: 1.5, color: '#4f9c8a' },
+          itemStyle: { color: '#4f9c8a', borderColor: '#fff', borderWidth: 1 }
+        }
+      ]
+    : [
+        {
+          name: '浏览',
+          type: 'bar',
+          xAxisIndex: 1, yAxisIndex: 1,
+          data: timeline.map(t => t.view),
+          barMaxWidth: 4,
+          barGap: '15%',
+          itemStyle: { color: '#c9975c', borderRadius: [2, 2, 0, 0] }
+        },
+        {
+          name: '停留',
+          type: 'bar',
+          xAxisIndex: 1, yAxisIndex: 2,
+          data: dwellValues,
+          barMaxWidth: 4,
+          barGap: '15%',
+          itemStyle: { color: '#4f9c8a', borderRadius: [2, 2, 0, 0] }
+        }
+      ]
+
   chartInstance.setOption({
-    // 两个 grid：上 86px 高（出现），下 60px 高（浏览），间距 6px
+    // 两个 grid：上 82px 高（出现），下 66px 高（浏览+停留），右侧留出停留时长轴
     grid: [
-      { left: 30, right: 8, top: 2, height: 86 },
-      { left: 30, right: 8, top: 94, height: 60 }
+      { left: 30, right: 38, top: 2, height: 82 },
+      { left: 30, right: 38, top: 92, height: 66 }
     ],
     // 悬停时上下竖向指示线联动
     axisPointer: {
@@ -105,7 +170,7 @@ function renderChart() {
       // params 只含当前 grid 系列，用 dataIndex 回查两类数据
       formatter: ps => {
         const t = timeline[ps[0].dataIndex]
-        return `${t.date}<br/>出现 ${t.appear} 次<br/>浏览 ${t.view} 次`
+        return `${t.date}<br/>出现 ${t.appear} 次<br/>浏览 ${t.view} 次<br/>停留 ${fmtDwell(t.dwell || 0)}`
       }
     },
     xAxis: [
@@ -130,6 +195,12 @@ function renderChart() {
         type: 'value', minInterval: 1, gridIndex: 1,
         axisLabel: { fontSize: 8, color: '#c9b08c' },
         splitLine: { lineStyle: { color: '#f7f4ef' } }
+      },
+      {
+        type: 'value', min: 0, max: maxDwell, splitNumber: 2, gridIndex: 1,
+        axisLabel: { fontSize: 8, color: '#4f9c8a', formatter: v => fmtDwellShort(v) },
+        axisLine: { show: false }, axisTick: { show: false },
+        splitLine: { show: false }
       }
     ],
     series: [
@@ -149,20 +220,30 @@ function renderChart() {
           ])
         }
       },
-      {
-        name: '浏览',
-        type: 'bar',
-        xAxisIndex: 1, yAxisIndex: 1,
-        data: timeline.map(t => t.view),
-        barMaxWidth: 6,
-        itemStyle: { color: '#c9975c', borderRadius: [2, 2, 0, 0] }
-      }
+      ...bottomSeries
     ]
   }, true)
 }
 
-onMounted(() => nextTick(renderChart))
-onUnmounted(() => { chartInstance?.dispose(); chartInstance = null })
+function onStorageChange(changes, area) {
+  if (area !== 'local' || !changes.boxChartStyle) return
+  chartStyle.value = changes.boxChartStyle.newValue === 'line' ? 'line' : 'dual'
+  nextTick(renderChart)
+}
+
+onMounted(async () => {
+  try {
+    const { boxChartStyle } = await browser.storage.local.get('boxChartStyle')
+    chartStyle.value = boxChartStyle === 'line' ? 'line' : 'dual'
+  } catch {}
+  try { browser.storage.onChanged.addListener(onStorageChange) } catch {}
+  nextTick(renderChart)
+})
+onUnmounted(() => {
+  try { browser.storage.onChanged.removeListener(onStorageChange) } catch {}
+  chartInstance?.dispose()
+  chartInstance = null
+})
 watch(() => info.value?.my_views_timeline, () => nextTick(renderChart))
 watch(hasChartData, (v) => { if (v) nextTick(renderChart) })
 
