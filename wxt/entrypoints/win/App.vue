@@ -124,7 +124,7 @@ setInterval(() => {
   if (dwellSeconds.value - reportedDwell >= 5) reportDwell()
 }, 1000)
 const MAIN_TABS = [
-  { key: 'product', label: '商品/供应商', path: '/product' },
+  { key: 'product', label: '备注', path: '/product' },
   { key: 'analysis', label: '数据', path: '/analysis' },
   { key: 'other', label: '其他品', path: '/supplier-products' },
   { key: 'chat', label: '聊天', path: '/supplier-chat' },

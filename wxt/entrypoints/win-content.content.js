@@ -85,7 +85,7 @@ function setupBusinessInfoFetch() {
         const credit = info['统一社会信用代码'] || ''
         ElNotification({
           title: 'ALOCS 1688',
-          message: `已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
+          message: `${msg.cached ? '工商信息已存在' : '已获取工商信息'}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
           type: 'success',
           duration: 4500,
           position: 'top-right',

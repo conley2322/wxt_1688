@@ -63,15 +63,27 @@ export default defineBackground(() => {
   // 工厂名片页：与工商信息同样的隐藏标签页采集流程（真实工厂/专票/设备/代工能力）
   const factoryInfoInflight = new Set()
   const factoryInfoRequesters = new Map()
+  // 信息完整性判断：缺字段时再次打开要重新补采，不能因为「有旧数据」就跳过
+  const bizComplete = (info) => {
+    if (!info || typeof info !== 'object') return false
+    return ['公司名称', '统一社会信用代码', '注册地址', '经营范围', '法定代表人', '注册资本', '成立日期', '登记机关', '企业类型', '营业期限']
+      .every(k => String(info[k] || '').trim())
+  }
+  const factoryComplete = (info) => {
+    if (!info || typeof info !== 'object') return false
+    return '增值税发票' in info || '加工方式' in info || '说明' in info
+  }
   async function openFactoryInfoTab(memberId, requesterTabId = null) {
     if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || factoryInfoInflight.has(memberId)) return
+    let existingFactory = null
     try {
       const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
-      const info = res?.data?.factory_info
-      if (info && typeof info === 'object' && Object.keys(info).length) return
+      existingFactory = res?.data?.factory_info
+      if (factoryComplete(existingFactory)) return
     } catch {}
     const { factoryInfoAttempts = {} } = await browser.storage.local.get('factoryInfoAttempts')
-    if (Date.now() - (factoryInfoAttempts[memberId] || 0) < 10 * 60 * 1000) return
+    const hasOldFactory = existingFactory && typeof existingFactory === 'object' && Object.keys(existingFactory).length
+    if (!hasOldFactory && Date.now() - (factoryInfoAttempts[memberId] || 0) < 60 * 1000) return
     factoryInfoAttempts[memberId] = Date.now()
     await browser.storage.local.set({ factoryInfoAttempts }).catch(() => {})
     factoryInfoInflight.add(memberId)
@@ -94,13 +106,29 @@ export default defineBackground(() => {
   }
   async function openBusinessInfoTab(memberId, requesterTabId = null) {
     if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || businessInfoInflight.has(memberId)) return
+    let existingBiz = null
     try {
       const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
-      const info = res?.data?.business_info
-      if (info && typeof info === 'object' && Object.keys(info).length) return
+      existingBiz = res?.data?.business_info
+      // 已有完整工商信息：直接通知发起页（提示已存在），不再重复打开隐藏页
+      if (bizComplete(existingBiz)) {
+        if (requesterTabId != null) {
+          try {
+            browser.tabs.sendMessage(requesterTabId, {
+              type: 'business-info-saved',
+              cached: true,
+              memberId,
+              info: existingBiz,
+              name: existingBiz['公司名称'] || res?.data?.name || '',
+            }).catch(() => {})
+          } catch {}
+        }
+        return
+      }
     } catch {}
     const { businessInfoAttempts = {} } = await browser.storage.local.get('businessInfoAttempts')
-    if (Date.now() - (businessInfoAttempts[memberId] || 0) < 10 * 60 * 1000) return
+    const hasOldBiz = existingBiz && typeof existingBiz === 'object' && Object.keys(existingBiz).length
+    if (!hasOldBiz && Date.now() - (businessInfoAttempts[memberId] || 0) < 60 * 1000) return
     businessInfoAttempts[memberId] = Date.now()
     await browser.storage.local.set({ businessInfoAttempts }).catch(() => {})
     businessInfoInflight.add(memberId)
@@ -157,7 +185,7 @@ export default defineBackground(() => {
       return true
     }
     // 店铺主页/商品详情页发现 memberId 后，后台开隐藏标签页读取工厂名片（真实工厂/专票/设备/代工）
-    if (message?.type === 'fetch-factory-info') {
+    if (message?.type === 'fetch-factory-info' && message.memberId) {
       openFactoryInfoTab(message.memberId, sender?.tab?.id ?? null)
         .then(() => sendResponse({ code: 200 }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
@@ -218,7 +246,7 @@ export default defineBackground(() => {
       return
     }
     // 旺旺客服页：由 background 请求 1688 工厂页并解析工厂地址（content script 不能跨域）
-    if (message?.type === 'fetch-factory-info') {
+    if (message?.type === 'fetch-factory-info' && message.url) {
       fetchFactoryInfo(message.url)
         .then(data => sendResponse({ code: 200, data }))
         .catch(e => sendResponse({ code: 500, message: e.message }))

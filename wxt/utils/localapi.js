@@ -732,6 +732,7 @@ async function route(path, method, body, query) {
         products: prods,
         product_count: prods.length,
         archive: sup ? {
+          memberId: sup.memberId || '',
           address: supAddress,
           brief_address: sup.brief_address || '',
           year: sup.year || '',
@@ -1342,6 +1343,7 @@ async function route(path, method, body, query) {
     }
     return ok({
       name: s.name,
+      memberId: s.memberId || '',
       address: addr,
       brief_address: s.brief_address || '',
       year: s.year || '',

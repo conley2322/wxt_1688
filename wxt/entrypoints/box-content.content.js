@@ -457,7 +457,7 @@ export default defineContentScript({
           const info = msg.info || {}
           const name = info['公司名称'] || msg.name || ''
           const credit = info['统一社会信用代码'] || ''
-          notify(`已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
+          notify(`${msg.cached ? '工商信息已存在' : '已获取工商信息'}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
           return
         }
         if (msg?.type === 'factory-info-saved') {
