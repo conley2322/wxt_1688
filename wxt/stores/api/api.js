@@ -59,8 +59,8 @@ export const useApiStore = defineStore('api', () => {
   // ══════════════════════════════════════
   // 供应商创建
   // ══════════════════════════════════════
-  async function createSupplier(name, memberId, address = '') {
-    return await ajax('/api/v1/suppliers', 'POST', { name, memberId, address })
+  async function createSupplier(name, memberId, address = '', briefAddress = '') {
+    return await ajax('/api/v1/suppliers', 'POST', { name, memberId, address, brief_address: briefAddress })
   }
 
   // ══════════════════════════════════════

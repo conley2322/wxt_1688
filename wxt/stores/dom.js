@@ -92,8 +92,8 @@ export const useDomStore = defineStore('dom', () => {
         || archiveOrdinaryFactoryName1?.innerText
         || homesuperFactoryName2?.innerText
         || archiveOrdinaryFactoryName2?.innerText
-      // 地址兜底：详情页改版后旧选择器可能失配，从页面文本里找「地址/公司地址/工厂地址」或「所在地区」
-      // （详情页新版通常不展示地址，此处仅兼容仍保留地址的页面版本）
+      // 详细地址兜底：详情页改版后旧选择器可能失配，从页面文本里找「地址/公司地址/工厂地址」
+      // （「所在地区」只是省市简略地址，由 extractSellerLocation 单独采集到 BriefAddress，不混入详细地址）
       const extractAddressByText = () => {
         const text = String(document.body?.innerText || '').replace(/\r/g, '')
         const skip = /收货地址|退货地址|发货地址|联系地址|邮寄地址|账单地址/
@@ -103,16 +103,16 @@ export const useDomStore = defineStore('dom', () => {
           const m = line.match(/(?:公司地址|工厂地址|经营地址|详细地址|地址)\s*[：:]\s*(.{4,80})/)
           if (m) return m[1].trim().replace(/^中国\s*/, '')
         }
-        const r = text.match(/所在地区\s*[：:]?\s*([^\n]{2,40})/)
-        return r ? r[1].trim() : ''
+        return ''
       }
       const CompanyAddress1 = archiveOrdinaryFactoryAddress?.innerText
         || archivesuperFactoryAddress?.innerText
         || archiveOrdinaryFactoryAddress1?.innerText
         || archiveOrdinaryFactoryAddress2?.innerText
         || archiveOrdinaryFactoryAddress3?.innerText
-        || extractSellerLocation()
         || extractAddressByText()
+      // 简略地址（省市）：详情页内嵌脚本的 location，每次看详情页都采集
+      const BriefAddress = extractSellerLocation()
 
       // 取元素文本第一行非空行（容器型节点的 innerText 会带「商品库存高稳定」等噪音行）
       const firstLine = el => {
@@ -160,6 +160,7 @@ export const useDomStore = defineStore('dom', () => {
       return {
         CompanyName: (CompanyNames || '').trim(),
         CompanyAddress: CompanyAddress1 || '',
+        BriefAddress: BriefAddress || '',
         title: titles || '',
         imageUrl: imageUrl || '',
         productId: (window.location.href.match(/offer\/(\d+)\.html/)?.[1] ?? null) || '',
@@ -170,6 +171,7 @@ export const useDomStore = defineStore('dom', () => {
       return {
         CompanyName: '',
         CompanyAddress: '',
+        BriefAddress: '',
         title: '',
         imageUrl: '',
         productId: (window.location.href.match(/offer\/(\d+)\.html/)?.[1] ?? null) || '',

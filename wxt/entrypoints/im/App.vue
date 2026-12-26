@@ -311,7 +311,10 @@ const profileInfo = computed(() => archiveInfo.value?.info || supplierProfile.va
 const profileYear = computed(() => archiveInfo.value?.year || supplierProfile.value?.year || '')
 const profileLoginIds = computed(() => supplierProfile.value?.loginIds || [])
 const profileUpdatedAt = computed(() => supplierProfile.value?.profile_updated_at || '')
-const currentAddress = computed(() => factoryAddress.value || supplierProfile.value?.address || '')
+const currentDetailAddress = computed(() => factoryAddress.value || supplierProfile.value?.address || '')
+const currentBriefAddress = computed(() => supplierProfile.value?.brief_address || '')
+const currentAddress = computed(() => currentDetailAddress.value || currentBriefAddress.value || '')
+const currentAddressIsBrief = computed(() => !currentDetailAddress.value && !!currentBriefAddress.value)
 const infoGroups = computed(() => groupFactoryInfo(profileInfo.value))
 
 function fmtTs(ts) {
@@ -822,7 +825,7 @@ watch(aiKey, () => {
           <div class="page-row-title">供应商信息 <span class="sec-tip">（来自旺旺「档案」，自动保存）</span></div>
           <template v-if="supplierName">
             <div class="info-row"><span class="info-key">公司名称</span><span class="info-val strong">{{ supplierName }}</span></div>
-            <div v-if="currentAddress" class="info-row"><span class="info-key">工厂地址</span><span class="info-val" :title="currentAddress">{{ currentAddress }}</span></div>
+            <div v-if="currentAddress" class="info-row"><span class="info-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span><span class="info-val" :title="currentAddressIsBrief ? `简略地址（详情页所在地区）：${currentAddress}` : currentAddress">{{ currentAddress }}</span></div>
             <div v-if="profileYear" class="info-row"><span class="info-key">年限</span><span class="info-val">{{ profileYear }}</span></div>
             <div v-if="profileLoginIds.length" class="info-row"><span class="info-key">登录 ID</span><span class="info-val">{{ profileLoginIds.join(' / ') }}</span></div>
             <template v-if="infoGroups.length">

@@ -73,13 +73,15 @@ const listTitle = computed(() => {
   return selectedProvince.value || '全部地区'
 })
 
-// 省份来源：优先真实地址；详情页本身不展示地址，无地址时按公司名（通常含省市）识别
-function resolveProvince(address, name) {
+// 省份来源：优先详细地址 → 详情页简略地址（所在地区）→ 公司名（通常含省市）兜底
+function resolveProvince(address, briefAddress, name) {
   const byAddr = normalizeProvince(address)
-  if (byAddr) return { province: byAddr, inferred: false }
+  if (byAddr) return { province: byAddr, source: 'detail' }
+  const byBrief = normalizeProvince(briefAddress)
+  if (byBrief) return { province: byBrief, source: 'brief' }
   const byName = normalizeProvince(name)
-  if (byName) return { province: byName, inferred: true }
-  return { province: '', inferred: false }
+  if (byName) return { province: byName, source: 'name' }
+  return { province: '', source: '' }
 }
 
 async function load() {
@@ -99,13 +101,16 @@ async function load() {
     for (const g of (res?.data || [])) {
       const name = g.supplier_name
       const address = String(g.archive?.address || '').trim()
+      const briefAddress = String(g.archive?.brief_address || '').trim()
       const chat = chatMap.get(name)
-      const { province, inferred } = resolveProvince(address, name)
+      const { province, source } = resolveProvince(address, briefAddress, name)
       list.push({
         name,
         address,
+        briefAddress,
         province,
-        inferred,
+        source,
+        inferred: source === 'name',
         productCount: g.product_count || 0,
         chatCount: chat?.count || 0,
         chatBytes: chat?.bytes || 0,
@@ -117,12 +122,14 @@ async function load() {
     for (const c of (chatRes?.suppliers || [])) {
       const name = c.supplier_name || c.display_name || c.login_id || ''
       if (!name || seen.has(name)) continue
-      const { province, inferred } = resolveProvince('', name)
+      const { province, source } = resolveProvince('', '', name)
       list.push({
         name,
         address: '',
+        briefAddress: '',
         province,
-        inferred,
+        source,
+        inferred: source === 'name',
         productCount: 0,
         chatCount: c.count || 0,
         chatBytes: c.bytes || 0,
@@ -293,7 +300,7 @@ watch([metric, provinceStats], async () => {
               <span class="prov-num">{{ p.value }}</span>
             </div>
             <div v-if="!provinceRows.length" class="pane-empty">
-              暂无供应商地区数据。打开供应商店铺页会自动采集地址；无地址的供应商会按公司名识别省份。
+              暂无供应商地区数据。打开供应商详情页会自动采集所在地区（简略地址），打开店铺页/工厂页会补充详细地址；都没有时会按公司名识别省份。
             </div>
           </div>
         </div>
@@ -310,10 +317,10 @@ watch([metric, provinceStats], async () => {
                 <div class="sup-name" :title="s.name">{{ s.name }}</div>
                 <div
                   class="sup-addr"
-                  :class="{ empty: !s.address && !s.province, inferred: s.inferred }"
-                  :title="s.address || (s.inferred ? `按公司名识别：${s.province}` : '')"
+                  :class="{ empty: !s.address && !s.briefAddress && !s.province, inferred: s.inferred, brief: s.source === 'brief' }"
+                  :title="s.address || (s.briefAddress ? `简略地址（详情页所在地区）：${s.briefAddress}` : (s.inferred ? `按公司名识别：${s.province}` : ''))"
                 >
-                  {{ s.address || (s.inferred ? `按公司名识别：${s.province}` : '暂无地址') }}
+                  {{ s.address || s.briefAddress || (s.inferred ? `按公司名识别：${s.province}` : '暂无地址') }}
                 </div>
               </div>
               <div class="sup-tags">
@@ -378,6 +385,7 @@ watch([metric, provinceStats], async () => {
 .sup-addr { margin-top: 2px; font-size: 11px; color: #b08a58; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sup-addr.empty { color: #c0c4cc; }
 .sup-addr.inferred { color: #9a8b78; }
+.sup-addr.brief { color: #a57b46; font-style: italic; }
 .sup-tags { flex-shrink: 0; padding-top: 1px; }
 
 .pane-empty { font-size: 12px; color: #a8abb2; padding: 12px 4px; line-height: 1.6; }

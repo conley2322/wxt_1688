@@ -68,16 +68,16 @@ function entryMatchSearch(e, kw) {
 // 全部条目 = 货源分组 ∪ 聊天记录供应商（同名合并；聊天-only 的附上可搜索文本）
 const allEntries = computed(() => {
   const map = new Map()
-  for (const g of groups.value) map.set(g.supplier_name, { name: g.supplier_name, group: g, chat: null, chatSearch: '', address: g.archive?.address || '' })
+  for (const g of groups.value) map.set(g.supplier_name, { name: g.supplier_name, group: g, chat: null, chatSearch: '', address: g.archive?.address || '', briefAddress: g.archive?.brief_address || '' })
   for (const c of chatSuppliers.value) {
     const key = c.supplier_name || c.display_name || c.login_id
     if (!key) continue
     if (map.has(key)) map.get(key).chat = c
-    else map.set(key, { name: key, group: null, chat: c, chatSearch: `${key} ${c.display_name || ''} ${c.login_id || ''}`, address: '' })
+    else map.set(key, { name: key, group: null, chat: c, chatSearch: `${key} ${c.display_name || ''} ${c.login_id || ''}`, address: '', briefAddress: '' })
   }
   // 只有 AI 对话的供应商也列出来（客服面板聊过的内容，后台要能点进去看）
   for (const name of Object.keys(aiChats.value)) {
-    if (!map.has(name)) map.set(name, { name, group: null, chat: null, chatSearch: name, address: '' })
+    if (!map.has(name)) map.set(name, { name, group: null, chat: null, chatSearch: name, address: '', briefAddress: '' })
   }
   const list = [...map.values()]
   for (const e of list) {
@@ -85,9 +85,14 @@ const allEntries = computed(() => {
     e.lastActivity = Math.max(e.group?.last_activity || 0, e.chat?.last_ts || 0, aiTs)
     e.pinned = pinnedSuppliers.value.includes(e.name)
     e.address = e.group?.archive?.address || e.address || ''
+    e.briefAddress = e.group?.archive?.brief_address || e.briefAddress || ''
   }
   return list
 })
+
+// 展示地址：有详细地址用详细地址，没有则回退详情页采集的简略地址（省市）
+function entryAddr(e) { return e.address || e.briefAddress || '' }
+function entryAddrIsBrief(e) { return !e.address && !!e.briefAddress }
 
 const searchKw = computed(() => searchText.value.trim())
 // 第一步：搜索过滤（facet 计数与最终列表都以这一步为基数）
@@ -501,8 +506,11 @@ async function loadSupplierProfile(name) {
 const factoryMeta = computed(() => supProfile.value || currentGroup.value?.archive || null)
 const factoryInfo = computed(() => factoryMeta.value?.archive_info || factoryMeta.value?.info || null)
 const factoryRows = computed(() => groupFactoryInfo(factoryInfo.value))
-// 工厂地址：优先供应商档案接口返回的 address，退回分组接口随带的 archive.address
-const currentAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
+// 工厂地址：优先详细地址（档案接口/分组接口），没有则回退详情页采集的简略地址
+const currentDetailAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
+const currentBriefAddress = computed(() => factoryMeta.value?.brief_address || currentGroup.value?.archive?.brief_address || '')
+const currentAddress = computed(() => currentDetailAddress.value || currentBriefAddress.value || '')
+const currentAddressIsBrief = computed(() => !currentDetailAddress.value && !!currentBriefAddress.value)
 
 function fmtTs(ts) {
   if (!ts) return ''
@@ -807,7 +815,12 @@ async function deleteSupplier(name) {
           <span v-if="e.pinned" class="s-pin">📌</span>
           <div class="s-info">
             <div class="s-name">{{ e.name }}</div>
-            <div v-if="e.address" class="s-addr" :title="e.address">📍 {{ e.address }}</div>
+            <div
+              v-if="entryAddr(e)"
+              class="s-addr"
+              :class="{ brief: entryAddrIsBrief(e) }"
+              :title="e.address || `简略地址（详情页所在地区）：${e.briefAddress}`"
+            >📍 {{ entryAddr(e) }}<span v-if="entryAddrIsBrief(e)" class="addr-brief-tag">简略</span></div>
             <div class="s-meta">
               <template v-if="e.group">{{ e.group.product_count }} 件商品<template v-if="e.group.comment_count > 0"> · {{ e.group.comment_count }} 条笔记</template></template>
               <template v-if="e.chat">{{ e.group ? ' · ' : '' }}聊天 {{ e.chat.count }} 条<template v-if="e.chat.bytes"> · {{ fmtChatBytes(e.chat.bytes) }}</template></template>
@@ -838,7 +851,12 @@ async function deleteSupplier(name) {
               <template v-if="currentChatSupplier">聊天 {{ currentChatSupplier.count }} 条 · {{ fmtChatBytes(currentChatSupplier.bytes) }}</template>
             </span>
           </div>
-          <div v-if="currentAddress" class="head-addr" :title="currentAddress">📍 {{ currentAddress }}</div>
+          <div
+            v-if="currentAddress"
+            class="head-addr"
+            :class="{ brief: currentAddressIsBrief }"
+            :title="currentAddressIsBrief ? `简略地址（详情页所在地区）：${currentAddress}` : currentAddress"
+          >📍 {{ currentAddress }}<span v-if="currentAddressIsBrief" class="addr-brief-tag">简略</span></div>
         </header>
 
         <!-- 右栏子页签（可拖拽排序，顺序持久化） -->
@@ -883,11 +901,11 @@ async function deleteSupplier(name) {
             </div>
           </div>
 
-          <div v-if="currentAddress" class="f-address">
-            <span class="f-key">工厂地址</span>
+          <div v-if="currentAddress" class="f-address" :class="{ brief: currentAddressIsBrief }">
+            <span class="f-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span>
             <span class="f-val">{{ currentAddress }}</span>
           </div>
-          <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页、店铺页或旺旺「档案」后会自动采集）</div>
+          <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页会采集所在地区，打开店铺页或旺旺「档案」可采集详细地址）</div>
 
           <template v-if="factoryRows.length">
             <div v-for="g in factoryRows" :key="g.key" class="f-group">
@@ -1441,6 +1459,17 @@ async function deleteSupplier(name) {
 .f-address .f-key { flex-shrink: 0; color: #a57b46; font-weight: 600; }
 .f-address .f-val { word-break: break-all; }
 .f-address.empty { color: #a8abb2; background: #fafafa; border-color: #eee; }
+.s-addr.brief, .head-addr.brief { color: #a57b46; }
+.addr-brief-tag {
+  margin-left: 4px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 15px;
+  border: 1px solid #e2cba8;
+  border-radius: 3px;
+  color: #a57b46;
+  background: #fffaf3;
+}
 .f-group {
   border: 1px solid #f0e6d8;
   border-radius: 8px;

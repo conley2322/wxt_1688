@@ -398,7 +398,7 @@ async function route(path, method, body, query) {
     if (!name) return ok(null)
     const exist = await db.get('suppliers', name)
     if (!exist) {
-      await db.put('suppliers', { name, address: '', memberId: body.memberId || '', created_at: Date.now() })
+      await db.put('suppliers', { name, address: '', brief_address: '', memberId: body.memberId || '', created_at: Date.now() })
     } else if (body.memberId && !exist.memberId) {
       exist.memberId = body.memberId
       await db.put('suppliers', exist)
@@ -432,13 +432,17 @@ async function route(path, method, body, query) {
   if (path === '/api/v1/suppliers' && method === 'POST') {
     const name = String(body.name || '').trim()
     if (!name) return { code: 400, message: 'name 必填' }
+    // address=详细地址（店铺页/工厂页/旺旺档案），brief_address=简略地址（详情页所在地区）
     const addr = String(body.address || '').trim().slice(0, 120)
+    const brief = String(body.brief_address || '').trim().slice(0, 120)
     const exist = await db.get('suppliers', name)
     if (!exist) {
-      await db.put('suppliers', { name, address: addr, memberId: body.memberId || '', created_at: Date.now() })
-    } else if (addr && exist.address !== addr) {
-      exist.address = addr
-      await db.put('suppliers', exist)
+      await db.put('suppliers', { name, address: addr, brief_address: brief, memberId: body.memberId || '', created_at: Date.now() })
+    } else {
+      let changed = false
+      if (addr && exist.address !== addr) { exist.address = addr; changed = true }
+      if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
+      if (changed) await db.put('suppliers', exist)
     }
     return ok({ name })
   }
@@ -640,6 +644,7 @@ async function route(path, method, body, query) {
       const blobParts = [
         name,
         sup?.address || '',
+        sup?.brief_address || '',
         ...(sup?.loginIds || []),
         sup?.year || '',
         ...Object.values(archiveInfo || {}),
@@ -659,6 +664,7 @@ async function route(path, method, body, query) {
         product_count: prods.length,
         archive: sup ? {
           address: sup.address || '',
+          brief_address: sup.brief_address || '',
           year: sup.year || '',
           info: archiveInfo,
           loginIds: sup.loginIds || [],
@@ -1154,13 +1160,19 @@ async function route(path, method, body, query) {
     const name = String(body.supplier_name || '').trim()
     if (!loginId || !name) return { code: 400, message: 'login_id / supplier_name 必填' }
     const addr = String(body.address || '').trim().slice(0, 120)
+    const brief = String(body.brief_address || '').trim().slice(0, 120)
     let s = await db.get('suppliers', name)
     if (!s) {
-      s = { name, address: addr, memberId: '', loginIds: [loginId], created_at: Date.now() }
+      s = { name, address: addr, brief_address: brief, memberId: '', loginIds: [loginId], created_at: Date.now() }
     } else {
       const ids = new Set(s.loginIds || [])
       ids.add(loginId)
-      s = { ...s, loginIds: [...ids], ...(addr ? { address: addr } : {}) }
+      s = {
+        ...s,
+        loginIds: [...ids],
+        ...(addr ? { address: addr } : {}),
+        ...(brief ? { brief_address: brief } : {}),
+      }
     }
     await db.put('suppliers', s)
     return ok({ name, login_id: loginId })
@@ -1230,6 +1242,7 @@ async function route(path, method, body, query) {
     return ok({
       name: s.name,
       address: s.address || '',
+      brief_address: s.brief_address || '',
       year: s.year || '',
       archive_info: s.archive_info || null,
       loginIds: s.loginIds || [],
@@ -1256,7 +1269,7 @@ async function route(path, method, body, query) {
     }
     let s = await db.get('suppliers', name)
     if (!s) {
-      s = { name, address: '', memberId: '', loginIds: [loginId], created_at: Date.now() }
+      s = { name, address: '', brief_address: '', memberId: '', loginIds: [loginId], created_at: Date.now() }
     } else {
       const ids = new Set(s.loginIds || [])
       ids.add(loginId)
@@ -1271,6 +1284,7 @@ async function route(path, method, body, query) {
       if (addrVal) s.address = addrVal
     }
     if (body.address) s.address = String(body.address).trim().slice(0, 120)
+    if (body.brief_address) s.brief_address = String(body.brief_address).trim().slice(0, 120)
     s.profile_updated_at = Date.now()
     await db.put('suppliers', s)
     // 摘除其他供应商名下的同名 login_id（防历史污染映射互相抢）
