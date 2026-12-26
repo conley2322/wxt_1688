@@ -7,6 +7,7 @@ import { stripHtml, joinSearch, countFactoryFields, matchSearch } from './factor
 import { filterChatForAi, classifyChat, formatChatTranscript } from './chatFilter.js'
 import { retrieveSuppliers, invalidateAiIndex } from './aiSearch.js'
 import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUpdates.js'
+import { cleanAddress, cleanArchiveInfo } from './address.js'
 
 const DAY = 86400000
 
@@ -433,7 +434,7 @@ async function route(path, method, body, query) {
     const name = String(body.name || '').trim()
     if (!name) return { code: 400, message: 'name 必填' }
     // address=详细地址（店铺页/工厂页/旺旺档案），brief_address=简略地址（详情页所在地区）
-    const addr = String(body.address || '').trim().slice(0, 120)
+    const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
     const exist = await db.get('suppliers', name)
     if (!exist) {
@@ -637,13 +638,14 @@ async function route(path, method, body, query) {
       prods.sort((a, b) => Number(b.comment_count > 0) - Number(a.comment_count > 0)
         || (b.last_viewed_at || 0) - (a.last_viewed_at || 0))
       const sup = supplierByName.get(name) || null
-      const archiveInfo = sup?.archive_info || null
+      const archiveInfo = cleanArchiveInfo(sup?.archive_info || null)
+      const supAddress = cleanAddress(sup?.address || '')
       // 搜索文本：供应商名 + 登录 ID + 年限 + 工厂信息全部字段值
       //           + 工厂备注（供应商评论）+ 商品标题 + 商品备注（商品评论）
       // 页面按 search_blob 做本地过滤，一处覆盖三类来源，且不区分大小写
       const blobParts = [
         name,
-        sup?.address || '',
+        supAddress,
         sup?.brief_address || '',
         ...(sup?.loginIds || []),
         sup?.year || '',
@@ -663,7 +665,7 @@ async function route(path, method, body, query) {
         products: prods,
         product_count: prods.length,
         archive: sup ? {
-          address: sup.address || '',
+          address: supAddress,
           brief_address: sup.brief_address || '',
           year: sup.year || '',
           info: archiveInfo,
@@ -1159,7 +1161,7 @@ async function route(path, method, body, query) {
     const loginId = String(body.login_id || '').trim()
     const name = String(body.supplier_name || '').trim()
     if (!loginId || !name) return { code: 400, message: 'login_id / supplier_name 必填' }
-    const addr = String(body.address || '').trim().slice(0, 120)
+    const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
     let s = await db.get('suppliers', name)
     if (!s) {
@@ -1239,15 +1241,23 @@ async function route(path, method, body, query) {
     if (!name) return ok(null)
     const s = await db.get('suppliers', name)
     if (!s) return ok(null)
+    // 历史脏数据顺手清洗（地址里混入 1688 页脚「技术支持：旺铺管理入口|免责声明|客服中心」等）
+    const addr = cleanAddress(s.address || '')
+    const info = cleanArchiveInfo(s.archive_info || null)
+    if (addr !== (s.address || '') || JSON.stringify(info) !== JSON.stringify(s.archive_info || null)) {
+      s.address = addr
+      s.archive_info = info
+      await db.put('suppliers', s)
+    }
     return ok({
       name: s.name,
-      address: s.address || '',
+      address: addr,
       brief_address: s.brief_address || '',
       year: s.year || '',
-      archive_info: s.archive_info || null,
+      archive_info: info,
       loginIds: s.loginIds || [],
       profile_updated_at: s.profile_updated_at || null,
-      field_count: countFactoryFields(s.archive_info),
+      field_count: countFactoryFields(info),
     })
   }
 
@@ -1277,13 +1287,14 @@ async function route(path, method, body, query) {
     }
     if (body.year) s.year = String(body.year).slice(0, 20)
     if (body.info && typeof body.info === 'object') {
-      s.archive_info = body.info
+      const info = cleanArchiveInfo(body.info)
+      s.archive_info = info
       // 档案里若含地址字段（公司地址/工厂地址/经营地址/地址），同步到 suppliers.address
-      const addrKey = Object.keys(body.info).find(k => /地址/.test(k))
-      const addrVal = addrKey ? String(body.info[addrKey] || '').trim().slice(0, 120) : ''
+      const addrKey = Object.keys(info).find(k => /地址/.test(k))
+      const addrVal = addrKey ? cleanAddress(info[addrKey]) : ''
       if (addrVal) s.address = addrVal
     }
-    if (body.address) s.address = String(body.address).trim().slice(0, 120)
+    if (body.address) s.address = cleanAddress(body.address)
     if (body.brief_address) s.brief_address = String(body.brief_address).trim().slice(0, 120)
     s.profile_updated_at = Date.now()
     await db.put('suppliers', s)

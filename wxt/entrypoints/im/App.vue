@@ -22,6 +22,7 @@ import HsHourlyChart from '@/components/HsHourlyChart.vue'
 import HsHeatmap from '@/components/HsHeatmap.vue'
 import HsDwellCharts from '@/components/HsDwellCharts.vue'
 import { groupFactoryInfo, fmtProfileTime } from '@/utils/factoryInfo.js'
+import { cleanAddress } from '@/utils/address.js'
 import { getImDoc, onImShow, onImDocChange, onChatUpdated, extractHeaderName, extractRenderedArchive, insertIntoChatInput, readNativeArchive, setResolvedSupplier } from './imdom.js'
 
 // ── URL 参数：本面板由外层页面 content script 挂载，location 为外层（同参）；
@@ -281,7 +282,7 @@ async function collectFactoryAddress(headerName) {
   try {
     const res = await browser.runtime.sendMessage({ type: 'fetch-factory-info', url })
     const data = res?.code === 200 ? res.data : null
-    const addr = String(data?.address || '').trim()
+    const addr = cleanAddress(data?.address || '')
     if (!addr) return
     let name = supplierName.value || archiveInfo.value?.companyName || ''
     for (let i = 0; i < 15 && !name; i++) {
@@ -311,8 +312,8 @@ const profileInfo = computed(() => archiveInfo.value?.info || supplierProfile.va
 const profileYear = computed(() => archiveInfo.value?.year || supplierProfile.value?.year || '')
 const profileLoginIds = computed(() => supplierProfile.value?.loginIds || [])
 const profileUpdatedAt = computed(() => supplierProfile.value?.profile_updated_at || '')
-const currentDetailAddress = computed(() => factoryAddress.value || supplierProfile.value?.address || '')
-const currentBriefAddress = computed(() => supplierProfile.value?.brief_address || '')
+const currentDetailAddress = computed(() => cleanAddress(factoryAddress.value || supplierProfile.value?.address || ''))
+const currentBriefAddress = computed(() => cleanAddress(supplierProfile.value?.brief_address || ''))
 const currentAddress = computed(() => currentDetailAddress.value || currentBriefAddress.value || '')
 const currentAddressIsBrief = computed(() => !currentDetailAddress.value && !!currentBriefAddress.value)
 const infoGroups = computed(() => groupFactoryInfo(profileInfo.value))

@@ -3,6 +3,8 @@
 // 里渲染，Tab 栏与消息列表都在 iframe 文档中。注入逻辑运行在外层页面 content script
 // （box-content，manifest 注册固定不能新增入口），同源 iframe 的 contentDocument 可直接读写。
 
+import { cleanAddress } from '../../utils/address.js'
+
 export function getImDoc() {
   const f = document.querySelector('iframe.layout-iframe')
   return f && f.contentDocument ? f.contentDocument : null
@@ -184,6 +186,8 @@ export function extractRenderedArchive() {
     let value = row.textContent.replace(keyEl.textContent, '').trim()
     // 清理行内操作链接残留（如交易方式后面的「去发起」）
     value = value.replace(/去发起$/, '').trim()
+    // 地址字段去掉 1688 页脚文本（如「技术支持：旺铺管理入口|免责声明|客服中心」）
+    if (/地址/.test(key)) value = cleanAddress(value)
     if (key && value) info[key] = value.slice(0, 120)
   }
   return { companyName, year, info }
