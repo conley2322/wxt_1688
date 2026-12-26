@@ -60,6 +60,38 @@ export default defineBackground(() => {
   // 供应商已有 business_info 时不再打开；失败/无结果 10 分钟内不重复尝试
   const businessInfoInflight = new Set()
   const businessInfoRequesters = new Map()
+  // 工厂名片页：与工商信息同样的隐藏标签页采集流程（真实工厂/专票/设备/代工能力）
+  const factoryInfoInflight = new Set()
+  const factoryInfoRequesters = new Map()
+  async function openFactoryInfoTab(memberId, requesterTabId = null) {
+    if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || factoryInfoInflight.has(memberId)) return
+    try {
+      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
+      const info = res?.data?.factory_info
+      if (info && typeof info === 'object' && Object.keys(info).length) return
+    } catch {}
+    const { factoryInfoAttempts = {} } = await browser.storage.local.get('factoryInfoAttempts')
+    if (Date.now() - (factoryInfoAttempts[memberId] || 0) < 10 * 60 * 1000) return
+    factoryInfoAttempts[memberId] = Date.now()
+    await browser.storage.local.set({ factoryInfoAttempts }).catch(() => {})
+    factoryInfoInflight.add(memberId)
+    if (requesterTabId != null) factoryInfoRequesters.set(memberId, requesterTabId)
+    try {
+      const tab = await browser.tabs.create({
+        url: 'https://sale.1688.com/factory/card.html?memberId=' + encodeURIComponent(memberId),
+        active: false,
+      })
+      setTimeout(() => {
+        try { browser.tabs.remove(tab.id).catch(() => {}) } catch {}
+        factoryInfoInflight.delete(memberId)
+        factoryInfoRequesters.delete(memberId)
+      }, 25000)
+    } catch (e) {
+      factoryInfoInflight.delete(memberId)
+      factoryInfoRequesters.delete(memberId)
+      throw e
+    }
+  }
   async function openBusinessInfoTab(memberId, requesterTabId = null) {
     if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || businessInfoInflight.has(memberId)) return
     try {
@@ -123,6 +155,43 @@ export default defineBackground(() => {
         .then(() => sendResponse({ code: 200 }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
+    }
+    // 店铺主页/商品详情页发现 memberId 后，后台开隐藏标签页读取工厂名片（真实工厂/专票/设备/代工）
+    if (message?.type === 'fetch-factory-info') {
+      openFactoryInfoTab(message.memberId, sender?.tab?.id ?? null)
+        .then(() => sendResponse({ code: 200 }))
+        .catch(e => sendResponse({ code: 500, message: e.message }))
+      return true
+    }
+    // 工厂名片页解析落库完成：通知发起页弹提示 + 关闭隐藏标签页
+    if (message?.type === 'factory-info-done') {
+      const mid = message.memberId || ''
+      if (mid) {
+        factoryInfoInflight.delete(mid)
+        const requester = factoryInfoRequesters.get(mid)
+        factoryInfoRequesters.delete(mid)
+        if (requester != null) {
+          handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(mid), 'GET')
+            .then(r => {
+              try {
+                browser.tabs.sendMessage(requester, {
+                  type: 'factory-info-saved',
+                  memberId: mid,
+                  info: message.info || {},
+                  name: message.name || '',
+                  score: r?.data?.factory_score ?? null,
+                  level: r?.data?.factory_level || '',
+                }).catch(() => {})
+              } catch {}
+            })
+            .catch(() => {})
+        }
+      }
+      if (sender?.tab?.id) {
+        try { browser.tabs.remove(sender.tab.id).catch(() => {}) } catch {}
+      }
+      sendResponse({ code: 200 })
+      return
     }
     // 工商信息页解析落库完成：通知发起页弹右上角提示 + 关闭隐藏标签页
     if (message?.type === 'business-info-done') {

@@ -7,6 +7,10 @@ defineProps({
   viewerAvatars: { type: Array, default: () => [] },
   address: { type: String, default: '' },
   briefAddress: { type: String, default: '' },
+  factoryScore: { type: Number, default: null },
+  factoryLevel: { type: String, default: '' },
+  factoryInfo: { type: Object, default: () => null },
+  factoryReasons: { type: Array, default: () => [] },
   compact: { type: Boolean, default: false },
 })
 </script>
@@ -25,6 +29,12 @@ defineProps({
         <span class="addr-label">地址</span>
         <span class="addr-text">{{ address || briefAddress }}</span>
         <span v-if="!address && briefAddress" class="addr-tag">简略</span>
+      </div>
+      <div v-if="factoryScore != null || factoryInfo" class="factory-line" :title="factoryReasons.length ? '评分依据：' + factoryReasons.join('；') : '平台/商家填报信息，建议向工厂确认'">
+        <span v-if="factoryScore != null" class="factory-chip score" :class="'lv-' + (factoryLevel || 'none')">真实工厂 {{ factoryScore }}分 {{ factoryLevel }}</span>
+        <span v-if="factoryInfo && factoryInfo['增值税发票']" class="factory-chip" :class="{ vat: factoryInfo['增值税发票'] === '有' }">专票：{{ factoryInfo['增值税发票'] === '有' ? '有' : '无' }}</span>
+        <span v-if="factoryInfo && factoryInfo['认证机构']" class="factory-chip auth">{{ factoryInfo['认证机构'] }}认证</span>
+        <span v-if="factoryInfo && factoryInfo['加工方式']" class="factory-chip craft" :title="'加工方式：' + factoryInfo['加工方式']">代工：{{ factoryInfo['加工方式'] }}</span>
       </div>
       <div class="overview-stats">
         <span class="view-count">
@@ -125,6 +135,40 @@ defineProps({
   border-radius: 3px;
   color: #a57b46;
   background: #fdf3e6;
+}
+
+.factory-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  margin-top: 1px;
+}
+
+.factory-chip {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  color: #666;
+  background: #f2f3f5;
+  white-space: nowrap;
+}
+
+.factory-chip.score.lv-高 { color: #1f8a4c; background: #e8f8ee; }
+.factory-chip.score.lv-中 { color: #a56a12; background: #fdf3e2; }
+.factory-chip.score.lv-低,
+.factory-chip.score.lv-未识别 { color: #8c8c8c; background: #f2f3f5; }
+.factory-chip.vat { color: #1f8a4c; background: #e8f8ee; }
+.factory-chip.auth { color: #2b6cb0; background: #eaf3fc; }
+.factory-chip.craft {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
 }
 
 .overview-stats {

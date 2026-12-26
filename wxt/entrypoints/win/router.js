@@ -9,8 +9,7 @@ const routes = [
   },
   {
     path: '/supplier',
-    name: 'supplier',
-    component: () => import('./pages/supplier/comment.vue'),
+    redirect: '/product',
   },
   {
     path: '/supplier-products',

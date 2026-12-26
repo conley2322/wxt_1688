@@ -319,6 +319,12 @@ const currentAddressIsBrief = computed(() => !currentDetailAddress.value && !!cu
 const infoGroups = computed(() => groupFactoryInfo(profileInfo.value))
 // 工商主体资质信息（进入店铺主页自动采集，存入 suppliers.business_info）
 const businessInfoGroups = computed(() => groupFactoryInfo(supplierProfile.value?.business_info || null))
+// 工厂名片信息（找工厂页面自动采集：真实工厂/专票/设备/代工能力）与可信度评分
+const factoryCardInfo = computed(() => supplierProfile.value?.factory_info || null)
+const factoryCardGroups = computed(() => groupFactoryInfo(factoryCardInfo.value))
+const factoryScore = computed(() => supplierProfile.value?.factory_score ?? null)
+const factoryLevel = computed(() => supplierProfile.value?.factory_level || '')
+const factoryReasons = computed(() => supplierProfile.value?.factory_reasons || [])
 
 function fmtTs(ts) {
   if (!ts) return ''
@@ -831,7 +837,15 @@ watch(aiKey, () => {
             <div v-if="currentAddress" class="info-row"><span class="info-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span><span class="info-val" :title="currentAddressIsBrief ? `简略地址（详情页所在地区）：${currentAddress}` : currentAddress">{{ currentAddress }}</span></div>
             <div v-if="profileYear" class="info-row"><span class="info-key">年限</span><span class="info-val">{{ profileYear }}</span></div>
             <div v-if="profileLoginIds.length" class="info-row"><span class="info-key">登录 ID</span><span class="info-val">{{ profileLoginIds.join(' / ') }}</span></div>
-            <template v-if="infoGroups.length || businessInfoGroups.length">
+            <div v-if="factoryScore != null || factoryCardInfo" class="info-row" :title="factoryReasons.length ? '评分依据：' + factoryReasons.join('；') : '平台/商家填报信息，建议向工厂确认'">
+              <span class="info-key">真实工厂可信度</span>
+              <span class="info-val">
+                <b v-if="factoryScore != null">{{ factoryScore }} 分（{{ factoryLevel || '—' }}）</b>
+                <span v-if="factoryCardInfo && factoryCardInfo['增值税发票']"> · 增值税发票：{{ factoryCardInfo['增值税发票'] }}</span>
+                <span v-if="factoryCardInfo && factoryCardInfo['认证机构']"> · {{ factoryCardInfo['认证机构'] }}认证</span>
+              </span>
+            </div>
+            <template v-if="infoGroups.length || businessInfoGroups.length || factoryCardGroups.length">
               <div v-for="g in infoGroups" :key="g.key" class="info-group">
                 <div class="info-group-title">{{ g.label }}</div>
                 <div v-for="r in g.rows" :key="r.key" class="info-row">
@@ -844,8 +858,14 @@ watch(aiKey, () => {
                   <span class="info-key">{{ r.key }}</span><span class="info-val" :title="r.value">{{ r.value }}</span>
                 </div>
               </div>
+              <div v-for="g in factoryCardGroups" :key="'fc-' + g.key" class="info-group">
+                <div class="info-group-title">{{ g.label }} <span class="sec-tip">（来自找工厂名片，建议向工厂确认）</span></div>
+                <div v-for="r in g.rows" :key="'fc-' + r.key" class="info-row">
+                  <span class="info-key">{{ r.key }}</span><span class="info-val" :title="r.value">{{ r.value }}</span>
+                </div>
+              </div>
             </template>
-            <div v-else class="empty-tip">档案信息待读取：切到该会话点一次旺旺「档案」Tab 后自动保存；进入店铺主页会自动采集工商主体资质信息</div>
+            <div v-else class="empty-tip">档案信息待读取：切到该会话点一次旺旺「档案」Tab 后自动保存；进入店铺主页会自动采集工商主体资质与工厂名片信息</div>
             <div v-if="profileUpdatedAt" class="info-updated">档案更新于 {{ fmtProfileTime(profileUpdatedAt) }}</div>
           </template>
           <div v-else class="empty-tip">未识别供应商，无法读取档案</div>

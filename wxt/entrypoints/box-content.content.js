@@ -105,6 +105,8 @@ async function syncShopAddress(pageSupplier) {
   if (memberId && !businessInfoAsked.has(memberId)) {
     businessInfoAsked.add(memberId)
     try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
+    // 同时尝试采集工厂名片（真实工厂/专票/设备/代工能力），非工厂页会自动标记
+    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId }).catch(() => {}) } catch {}
   }
   const addr = extractPageAddress()
   if (!addr) return
@@ -182,6 +184,142 @@ async function setupBusinessInfoPage() {
   } catch {}
 }
 
+// ── 1688 工厂名片页（sale.1688.com/factory/card.html?memberId=b2b-xxx）──
+// 由 background 开隐藏标签页加载；页面展示「工厂档案 / 工厂展厅 / 工厂产线」，
+// 这里解析成结构化字段存入 suppliers.factory_info，供真实工厂评分与筛选使用
+function parseFactoryCardInfo() {
+  const rawText = String(document.body?.innerText || '').replace(/\r/g, '')
+  // 只取「为你推荐相似工厂」之前的主供应商内容，避免把推荐工厂的标签/认证算到当前供应商头上
+  const mainRaw = rawText.split('为你推荐相似工厂')[0]
+  const lines = mainRaw.split('\n').map(s => s.trim()).filter(Boolean)
+  const text = lines.join('\n')
+  const out = {}
+  const after = (label) => {
+    const i = lines.findIndex(l => l === label || l.startsWith(label + ' ') || l.startsWith(label + '：') || l.startsWith(label + ':'))
+    if (i < 0) return ''
+    let v = lines[i].slice(label.length).replace(/^[:：]\s*/, '').trim()
+    if (!v && i + 1 < lines.length) v = lines[i + 1]
+    if (v && /^\d+(\.\d+)?$/.test(v) && i + 2 < lines.length && /^(m²|㎡|人|条|台|%|万|个)$/.test(lines[i + 2])) v += lines[i + 2]
+    return v && v !== label ? v : ''
+  }
+  // 公司名：标题「公司名-企业信息查询黄页-阿里巴巴」
+  const titleName = (document.title || '').split(/[-–—]/)[0].trim()
+  if (titleName && /公司|厂|商行|经营部|工贸|实业/.test(titleName)) out['公司名称'] = titleName
+
+  // 认证机构 / 深度认证
+  const authM = text.match(/已通过\s*([A-Za-z0-9\u4e00-\u9fa5]{2,20})\s*机构认证/)
+    || text.match(/([A-Za-z0-9\u4e00-\u9fa5]{2,20})\s*提供深度认证/)
+  if (authM) out['认证机构'] = authM[1].trim()
+  if (/深度认证|官方保障|真实认证/.test(text)) out['认证等级'] = '深度认证/官方保障'
+
+  // 工厂档案字段
+  for (const label of ['成立时间', '年交易额', '工厂面积', '员工总数', '生产人数', '月产值', '原材料采购时间', '特殊工艺', '加工方式', '定制起订量', '贴牌起订量', '接外贸订单', '开票点数', '增值税发票']) {
+    const v = after(label)
+    if (v && v.length <= 80) out[label] = v
+  }
+
+  // 主营（可能跨多行）
+  const mainIdx = lines.findIndex(l => l === '主营:' || l === '主营：' || l.startsWith('主营:'))
+  if (mainIdx >= 0) {
+    const parts = []
+    for (let i = mainIdx + 1; i < Math.min(lines.length, mainIdx + 6); i++) {
+      const l = lines[i]
+      if (!l || /^(关注|手机查看|工厂展厅|活动专区|工厂店|1688官方保障)$/.test(l) || /提供深度认证|机构认证/.test(l)) break
+      parts.push(l)
+    }
+    if (parts.length) out['主营产品'] = [...new Set(parts)].join(' / ').slice(0, 120)
+  }
+
+  // 工厂简介（工厂展厅后的正文，去掉“查看更多”）
+  const hallIdx = lines.findIndex(l => l === '工厂展厅')
+  if (hallIdx >= 0) {
+    const intro = []
+    for (let i = hallIdx + 1; i < Math.min(lines.length, hallIdx + 6); i++) {
+      const l = lines[i]
+      if (!l) continue
+      if (/^(工厂档案|企业诚信|工厂产线|为你推荐相似工厂|买家评价)$/.test(l)) break
+      intro.push(l)
+    }
+    const s = intro.join(' ').replace(/查看更多.*$/, '').trim()
+    if (s) out['工厂简介'] = s.slice(0, 500)
+  }
+
+  // 定制能力：文本里「描述\n能力名」成对出现
+  const custom = []
+  for (const m of text.matchAll(/([^\n]{1,24})\n(加图加字|换材质|改尺寸|造型定制|工艺定制|换颜色)/g)) {
+    custom.push(`${m[2]}（${m[1].replace(/等\d+项$/, '')}）`)
+  }
+  if (custom.length) out['定制能力'] = [...new Set(custom)].join('、').slice(0, 300)
+
+  // 工厂标签/榜单
+  const tags = []
+  for (const l of lines) {
+    if (l.length <= 30 && /(上榜|入围|工厂认证|真实认证|超级工厂|金牌制造|源头|官方保障|深度认证|品牌工厂|工贸一体)/.test(l)) tags.push(l)
+  }
+  if (tags.length) out['工厂标签'] = [...new Set(tags)].slice(0, 8).join(' / ')
+
+  // 供货客户
+  const supplyIdx = lines.findIndex(l => l.startsWith('供货客户'))
+  if (supplyIdx >= 0) {
+    const names = []
+    for (let i = supplyIdx + 1; i < Math.min(lines.length, supplyIdx + 8); i++) {
+      const l = lines[i]
+      if (!l || /^(合作方式|定制起订量|贴牌起订量|接外贸订单|加工方式|开票点数|增值税发票)$/.test(l)) break
+      names.push(l)
+    }
+    if (names.length) out['供货客户'] = names.join(' / ').slice(0, 200)
+  }
+
+  // 工厂产线/加工设备：页面出现相关区块即视为有设备/产线信息
+  if (/工厂产线|生产车间|加工设备/.test(text)) out['产线设备'] = '有工厂产线/加工设备信息'
+
+  // 地址：优先工厂档案里的详细地址行
+  const addrLine = lines.find(l => l.length >= 8 && l.length <= 80 && /(省|自治区).*(市|州).*(区|县|镇|村|路|号)/.test(l) && !/主营|公司|工厂简介/.test(l))
+  if (addrLine) out['工厂地址'] = cleanAddress(addrLine)
+
+  // 是否真实工厂：有工厂档案 + 有认证/官方保障才算认证工厂；否则标记否
+  const hasArchive = !!(out['增值税发票'] || out['加工方式'] || out['工厂面积'] || out['员工总数'] || out['工厂简介'])
+  out['是否真实工厂'] = (hasArchive && (out['认证机构'] || out['认证等级'] || /工厂认证|真实认证|超级工厂/.test(text))) ? '是' : '否'
+  if (!hasArchive) out['说明'] = '该店铺未展示1688工厂名片档案（可能是贸易商/非认证工厂）'
+  return out
+}
+async function setupFactoryInfoPage() {
+  const qs = new URLSearchParams(location.search)
+  const memberId = qs.get('memberId') || ''
+  if (!memberId) return
+  let info = null
+  const start = Date.now()
+  const deadline = start + 18000
+  while (Date.now() < deadline) {
+    const parsed = parseFactoryCardInfo()
+    if (parsed['增值税发票'] || parsed['加工方式'] || parsed['工厂面积'] || parsed['工厂简介']) { info = parsed; break }
+    // 非工厂页没有工厂档案：等页面渲染完成（约 7 秒）后再确认标记，避免页面还没加载就误判
+    if (Date.now() - start > 7000 && parsed['说明'] && /企业信息查询黄页/.test(document.title || '')) { info = parsed; break }
+    await new Promise(r => setTimeout(r, 500))
+  }
+  if (info) {
+    try {
+      await dataApi('/api/v1/suppliers', 'POST', {
+        name: info['公司名称'] || memberId,
+        memberId,
+        factory_info: info,
+      })
+      console.log('[box:fac] 已保存工厂名片：' + (info['公司名称'] || memberId) + ' 增值税发票=' + (info['增值税发票'] || '未知'))
+    } catch (e) {
+      console.warn('[box:fac] 保存工厂名片失败:', e)
+    }
+  }
+  try {
+    await browser.runtime.sendMessage({
+      type: 'factory-info-done',
+      memberId,
+      ok: !!info,
+      info: info || {},
+      name: info?.['公司名称'] || '',
+    })
+  } catch {}
+}
+
 export default defineContentScript({
   // 宽匹配后按域名分流：
   //   detail.1688.com          → 跳过（win-content 负责）
@@ -237,6 +375,13 @@ export default defineContentScript({
     if (host === 'wp.m.1688.com' && location.pathname === '/page/businessinfor.html') {
       console.log('[box] 工商主体资质页，解析并保存')
       setupBusinessInfoPage()
+      return
+    }
+    // 工厂名片页（找工厂/店铺 → 工厂名片，隐藏标签页自动解析）：提取真实工厂/专票/设备/代工字段
+    if ((host === 'sale.1688.com' && location.pathname === '/factory/card.html') ||
+        (host === 'www.1688.com' && /^\/factory\/b2b-[a-z0-9]+\.html$/i.test(location.pathname))) {
+      console.log('[box] 工厂名片页，解析并保存')
+      setupFactoryInfoPage()
       return
     }
     // 工厂店卡片页（card.html，整页单工厂档案）+ 产品目录页（/factory/*.html?memberId=..，
@@ -308,11 +453,20 @@ export default defineContentScript({
     // 后台隐藏页采集完工商信息后，右上角提示拿到了哪些信息
     try {
       browser.runtime.onMessage.addListener((msg) => {
-        if (msg?.type !== 'business-info-saved') return
-        const info = msg.info || {}
-        const name = info['公司名称'] || msg.name || ''
-        const credit = info['统一社会信用代码'] || ''
-        notify(`已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
+        if (msg?.type === 'business-info-saved') {
+          const info = msg.info || {}
+          const name = info['公司名称'] || msg.name || ''
+          const credit = info['统一社会信用代码'] || ''
+          notify(`已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
+          return
+        }
+        if (msg?.type === 'factory-info-saved') {
+          const info = msg.info || {}
+          const name = info['公司名称'] || msg.name || ''
+          const score = msg.score != null ? `可信度 ${msg.score} 分（${msg.level || '—'}）` : ''
+          const vat = info['增值税发票'] ? `增值税发票：${info['增值税发票']}` : ''
+          notify(`已获取工厂名片：${name}${score ? '\n' + score : ''}${vat ? '\n' + vat : ''}`, { type: 'success', duration: 5000 })
+        }
       })
     } catch {}
 

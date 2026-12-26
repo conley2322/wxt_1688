@@ -17,6 +17,11 @@ const productDom = ref({})
 // 供应商地址：优先详细地址，没有则显示详情页采集的简略地址
 const supplierAddress = ref('')
 const supplierBriefAddress = ref('')
+// 工厂名片信息（真实工厂/专票/认证/代工）与可信度评分
+const supplierFactoryInfo = ref(null)
+const supplierFactoryScore = ref(null)
+const supplierFactoryLevel = ref('')
+const supplierFactoryReasons = ref([])
 // ── 详情页停留计时（借鉴 time-tracker-4-browser 的机制，MIT）：
 //    页面每秒累加、每 5 秒把增量落库（关页/崩溃最多丢 5 秒，不存在关页时一次性总结报）；
 //    暂停条件（任一即暂停）：页面不可见、浏览器窗口失焦、鼠标移出页面、
@@ -119,8 +124,7 @@ setInterval(() => {
   if (dwellSeconds.value - reportedDwell >= 5) reportDwell()
 }, 1000)
 const MAIN_TABS = [
-  { key: 'product', label: '商品', path: '/product' },
-  { key: 'supplier', label: '供应商', path: '/supplier' },
+  { key: 'product', label: '商品/供应商', path: '/product' },
   { key: 'analysis', label: '数据', path: '/analysis' },
   { key: 'other', label: '其他品', path: '/supplier-products' },
   { key: 'chat', label: '聊天', path: '/supplier-chat' },
@@ -129,7 +133,7 @@ const currentTab = computed(() => {
   if (route.path.startsWith('/product')) return 'product'
   if (route.path.startsWith('/supplier-products')) return 'other'
   if (route.path.startsWith('/supplier-chat')) return 'chat'
-  if (route.path.startsWith('/supplier')) return 'supplier'
+  if (route.path.startsWith('/supplier')) return 'product'
   if (route.path.startsWith('/analysis')) return 'analysis'
   return 'product'
 })
@@ -140,6 +144,10 @@ async function loadSupplierProfile(name) {
     if (res?.code === 200 && res.data) {
       if (res.data.address) supplierAddress.value = res.data.address
       if (res.data.brief_address) supplierBriefAddress.value = res.data.brief_address
+      supplierFactoryInfo.value = res.data.factory_info || null
+      supplierFactoryScore.value = res.data.factory_score ?? null
+      supplierFactoryLevel.value = res.data.factory_level || ''
+      supplierFactoryReasons.value = res.data.factory_reasons || []
     }
   } catch {}
 }
@@ -374,6 +382,10 @@ onUnmounted(() => {
           :viewer-avatars="viewerAvatars"
           :address="supplierAddress"
           :brief-address="supplierBriefAddress"
+          :factory-score="supplierFactoryScore"
+          :factory-level="supplierFactoryLevel"
+          :factory-info="supplierFactoryInfo"
+          :factory-reasons="supplierFactoryReasons"
           compact
         />
       </div>
@@ -432,6 +444,10 @@ onUnmounted(() => {
           :viewer-avatars="viewerAvatars"
           :address="supplierAddress"
           :brief-address="supplierBriefAddress"
+          :factory-score="supplierFactoryScore"
+          :factory-level="supplierFactoryLevel"
+          :factory-info="supplierFactoryInfo"
+          :factory-reasons="supplierFactoryReasons"
         />
 
         <!-- 主 Tab 栏 -->

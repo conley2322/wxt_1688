@@ -513,6 +513,12 @@ const factoryRows = computed(() => groupFactoryInfo(factoryInfo.value))
 // 工商主体资质信息（店铺主页自动采集）
 const businessInfo = computed(() => factoryMeta.value?.business_info || currentGroup.value?.archive?.business_info || null)
 const businessRows = computed(() => groupFactoryInfo(businessInfo.value))
+// 工厂名片（找工厂页面自动采集：真实工厂/专票/设备/代工能力）
+const factoryCardInfo = computed(() => factoryMeta.value?.factory_info || currentGroup.value?.archive?.factory_info || null)
+const factoryCardRows = computed(() => groupFactoryInfo(factoryCardInfo.value))
+const factoryScore = computed(() => factoryMeta.value?.factory_score ?? currentGroup.value?.archive?.factory_score ?? null)
+const factoryLevel = computed(() => factoryMeta.value?.factory_level || currentGroup.value?.archive?.factory_level || '')
+const factoryReasons = computed(() => factoryMeta.value?.factory_reasons || currentGroup.value?.archive?.factory_reasons || [])
 // 工厂地址：优先详细地址（档案接口/分组接口），没有则回退详情页采集的简略地址
 const currentDetailAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
 const currentBriefAddress = computed(() => factoryMeta.value?.brief_address || currentGroup.value?.archive?.brief_address || '')
@@ -908,13 +914,23 @@ async function deleteSupplier(name) {
             </div>
           </div>
 
+          <div v-if="factoryScore != null || factoryCardInfo" class="factory-score-box" :title="factoryReasons.length ? '评分依据：' + factoryReasons.join('；') : '平台/商家填报信息，建议向工厂确认'">
+            <span class="fs-label">真实工厂可信度</span>
+            <span v-if="factoryScore != null" class="fs-score" :class="'lv-' + (factoryLevel || 'none')">{{ factoryScore }} 分 · {{ factoryLevel }}</span>
+            <span v-else class="fs-score lv-none">未评分</span>
+            <span v-if="factoryCardInfo && factoryCardInfo['增值税发票']" class="fs-chip" :class="{ on: factoryCardInfo['增值税发票'] === '有' }">增值税发票：{{ factoryCardInfo['增值税发票'] }}</span>
+            <span v-if="factoryCardInfo && factoryCardInfo['认证机构']" class="fs-chip on">{{ factoryCardInfo['认证机构'] }}认证</span>
+            <span v-if="factoryCardInfo && factoryCardInfo['加工方式']" class="fs-chip">{{ factoryCardInfo['加工方式'] }}</span>
+            <span class="fs-tip">平台/商家填报，建议向工厂确认</span>
+          </div>
+
           <div v-if="currentAddress" class="f-address" :class="{ brief: currentAddressIsBrief }">
             <span class="f-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span>
             <span class="f-val">{{ currentAddress }}</span>
           </div>
           <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页会采集所在地区，打开店铺页或旺旺「档案」可采集详细地址）</div>
 
-          <template v-if="factoryRows.length || businessRows.length">
+          <template v-if="factoryRows.length || businessRows.length || factoryCardRows.length">
             <div v-for="g in factoryRows" :key="g.key" class="f-group">
               <div class="f-group-title">{{ g.label }}</div>
               <div class="f-grid">
@@ -928,6 +944,15 @@ async function deleteSupplier(name) {
               <div class="f-group-title">{{ g.label }} <span class="f-sub">（来自主体资质，自动保存）</span></div>
               <div class="f-grid">
                 <div v-for="r in g.rows" :key="'biz-' + r.key" class="f-item">
+                  <span class="f-key">{{ r.key }}</span>
+                  <span class="f-val" :title="r.value">{{ r.value }}</span>
+                </div>
+              </div>
+            </div>
+            <div v-for="g in factoryCardRows" :key="'fc-' + g.key" class="f-group">
+              <div class="f-group-title">{{ g.label }} <span class="f-sub">（来自找工厂名片，平台/商家填报，建议向工厂确认）</span></div>
+              <div class="f-grid">
+                <div v-for="r in g.rows" :key="'fc-' + r.key" class="f-item">
                   <span class="f-key">{{ r.key }}</span>
                   <span class="f-val" :title="r.value">{{ r.value }}</span>
                 </div>
@@ -1475,6 +1500,20 @@ async function deleteSupplier(name) {
 .f-address .f-key { flex-shrink: 0; color: #a57b46; font-weight: 600; }
 .f-address .f-val { word-break: break-all; }
 .f-address.empty { color: #a8abb2; background: #fafafa; border-color: #eee; }
+.factory-score-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 8px 10px; margin-bottom: 10px;
+  background: #f6faf7; border: 1px solid #d9ecdf; border-radius: 6px;
+  font-size: 12px; color: #4b6b55;
+}
+.fs-label { font-weight: 600; color: #2f6b45; }
+.fs-score { font-weight: 700; padding: 0 6px; border-radius: 4px; line-height: 20px; }
+.fs-score.lv-高 { color: #1f8a4c; background: #e3f6e9; }
+.fs-score.lv-中 { color: #a56a12; background: #fdf1de; }
+.fs-score.lv-低, .fs-score.lv-未识别, .fs-score.lv-none { color: #8c8c8c; background: #eef0f2; }
+.fs-chip { padding: 0 6px; border-radius: 4px; background: #eef0f2; color: #777; line-height: 20px; }
+.fs-chip.on { background: #e3f6e9; color: #1f8a4c; }
+.fs-tip { font-size: 11px; color: #9aa8a0; }
 .s-addr.brief, .head-addr.brief { color: #a57b46; }
 .addr-brief-tag {
   margin-left: 4px;

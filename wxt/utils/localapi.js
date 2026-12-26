@@ -3,7 +3,7 @@
 // 返回结构与原后端一致（{ code, data, total... }），页面代码无需大改。
 
 import { db, uid, getProfile, saveProfile, storageInfo, getQuotaMB, setQuotaMB, cleanupIfNeeded, exportData, importData, clearStore, clearProducts, pruneStore, STORES, getAllWithKeys } from './localdb.js'
-import { stripHtml, joinSearch, countFactoryFields, matchSearch } from './factoryInfo.js'
+import { stripHtml, joinSearch, countFactoryFields, matchSearch, scoreFactory } from './factoryInfo.js'
 import { filterChatForAi, classifyChat, formatChatTranscript } from './chatFilter.js'
 import { retrieveSuppliers, invalidateAiIndex } from './aiSearch.js'
 import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUpdates.js'
@@ -460,6 +460,7 @@ async function route(path, method, body, query) {
     const brief = String(body.brief_address || '').trim().slice(0, 120)
     const memberId = String(body.memberId || '').trim()
     const businessInfo = body.business_info && typeof body.business_info === 'object' ? body.business_info : null
+    const factoryInfo = body.factory_info && typeof body.factory_info === 'object' ? body.factory_info : null
     const bizRegAddr = businessInfo ? cleanAddress(businessInfo['注册地址'] || '') : ''
     // 新地址是旧地址的前缀（如店铺页短地址 vs 工商注册地址）时保留更长更详细的旧地址
     const shouldReplaceAddr = (next, cur) => !!next && next !== cur && !(cur && cur.startsWith(next) && cur.length > next.length)
@@ -472,8 +473,17 @@ async function route(path, method, body, query) {
         brief_address: brief,
         memberId,
         ...(businessInfo ? { business_info: businessInfo } : {}),
+        ...(factoryInfo ? { factory_info: factoryInfo } : {}),
         created_at: Date.now(),
       })
+      const created = await db.get('suppliers', name)
+      if (created && (businessInfo || factoryInfo)) {
+        const sc = scoreFactory(created.factory_info || null, created.business_info || null)
+        created.factory_score = sc.score
+        created.factory_level = sc.level
+        created.factory_reasons = sc.reasons
+        await db.put('suppliers', created)
+      }
     } else {
       let changed = false
       if (bizRegAddr) {
@@ -487,6 +497,16 @@ async function route(path, method, body, query) {
       if (businessInfo) {
         exist.business_info = { ...(exist.business_info || {}), ...businessInfo }
         changed = true
+      }
+      if (factoryInfo) {
+        exist.factory_info = { ...(exist.factory_info || {}), ...factoryInfo }
+        changed = true
+      }
+      if (changed && (businessInfo || factoryInfo)) {
+        const sc = scoreFactory(exist.factory_info || null, exist.business_info || null)
+        exist.factory_score = sc.score
+        exist.factory_level = sc.level
+        exist.factory_reasons = sc.reasons
       }
       if (changed) await db.put('suppliers', exist)
     }
@@ -696,6 +716,7 @@ async function route(path, method, body, query) {
         sup?.year || '',
         ...Object.values(archiveInfo || {}),
         ...Object.values(sup?.business_info || {}),
+        ...Object.values(sup?.factory_info || {}),
       ]
       for (const c of supCmts) blobParts.push(stripHtml(c.text).slice(0, 1000))
       for (const p of prods) {
@@ -716,6 +737,10 @@ async function route(path, method, body, query) {
           year: sup.year || '',
           info: archiveInfo,
           business_info: sup.business_info || null,
+          factory_info: sup.factory_info || null,
+          factory_score: sup.factory_score ?? null,
+          factory_level: sup.factory_level || '',
+          factory_reasons: sup.factory_reasons || [],
           loginIds: sup.loginIds || [],
           profile_updated_at: sup.profile_updated_at || null,
         } : null,
@@ -1239,6 +1264,10 @@ async function route(path, method, body, query) {
       address: cleanAddress(s.address || ''),
       brief_address: s.brief_address || '',
       business_info: s.business_info || null,
+      factory_info: s.factory_info || null,
+      factory_score: s.factory_score ?? null,
+      factory_level: s.factory_level || '',
+      factory_reasons: s.factory_reasons || [],
     })
   }
   // GET /api/v1/suppliers/by-loginid?login_id=xx
@@ -1318,6 +1347,10 @@ async function route(path, method, body, query) {
       year: s.year || '',
       archive_info: info,
       business_info: s.business_info || null,
+      factory_info: s.factory_info || null,
+      factory_score: s.factory_score ?? null,
+      factory_level: s.factory_level || '',
+      factory_reasons: s.factory_reasons || [],
       loginIds: s.loginIds || [],
       profile_updated_at: s.profile_updated_at || null,
       field_count: countFactoryFields(info),

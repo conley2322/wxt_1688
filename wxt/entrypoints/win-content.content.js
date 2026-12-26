@@ -75,21 +75,38 @@ function setupBusinessInfoFetch() {
   extractSellerMemberId().then(memberId => {
     if (!memberId) return
     try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
+    try { browser.runtime.sendMessage({ type: 'fetch-factory-info', memberId }).catch(() => {}) } catch {}
   })
   try {
     browser.runtime.onMessage.addListener((msg) => {
-      if (msg?.type !== 'business-info-saved') return
-      const info = msg.info || {}
-      const name = info['公司名称'] || msg.name || ''
-      const credit = info['统一社会信用代码'] || ''
-      ElNotification({
-        title: 'ALOCS 1688',
-        message: `已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
-        type: 'success',
-        duration: 4500,
-        position: 'top-right',
-        offset: 12,
-      })
+      if (msg?.type === 'business-info-saved') {
+        const info = msg.info || {}
+        const name = info['公司名称'] || msg.name || ''
+        const credit = info['统一社会信用代码'] || ''
+        ElNotification({
+          title: 'ALOCS 1688',
+          message: `已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
+          type: 'success',
+          duration: 4500,
+          position: 'top-right',
+          offset: 12,
+        })
+        return
+      }
+      if (msg?.type === 'factory-info-saved') {
+        const info = msg.info || {}
+        const name = info['公司名称'] || msg.name || ''
+        const score = msg.score != null ? `真实工厂可信度 ${msg.score} 分（${msg.level || '—'}）` : ''
+        const vat = info['增值税发票'] ? `增值税发票：${info['增值税发票']}` : ''
+        ElNotification({
+          title: 'ALOCS 1688',
+          message: `已获取工厂名片：${name}${score ? '\n' + score : ''}${vat ? '\n' + vat : ''}`,
+          type: 'success',
+          duration: 5000,
+          position: 'top-right',
+          offset: 12,
+        })
+      }
     })
   } catch {}
 }
