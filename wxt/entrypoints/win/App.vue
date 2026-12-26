@@ -25,6 +25,8 @@ const supplierBriefAddress = ref('')
 //    显示上每个周期只有一条时长、无数据不显示 ──
 const dwellSeconds = ref(0)
 const dwellViewedAt = ref(0)
+// 计时状态：true = 正在计时（绿色小圆点提醒），false = 暂停（鼠标移出/挂机/失焦）
+const dwellActive = ref(false)
 const dwellText = computed(() => {
   const s = dwellSeconds.value
   const m = Math.floor(s / 60)
@@ -73,6 +75,7 @@ function dwellOnMouseLeave() {
   dwellLeftPage = true
   dwellIdle = true
   dwellLastActive = 0
+  dwellActive.value = false
   reportDwell()
 }
 function dwellOnMouseEnter() {
@@ -97,11 +100,12 @@ window.addEventListener('mousemove', () => {
 }, { passive: true })
 
 setInterval(() => {
-  if (document.visibilityState !== 'visible') return // 切走（含切到其他产品页）= 暂停，不计时也不写库
-  if (!document.hasFocus()) return // 浏览器窗口失焦（用户在别的窗口干活）= 暂停
-  if (dwellLeftPage) return // 鼠标移出页面 = 暂停
+  if (document.visibilityState !== 'visible') { dwellActive.value = false; return } // 切走（含切到其他产品页）= 暂停，不计时也不写库
+  if (!document.hasFocus()) { dwellActive.value = false; return } // 浏览器窗口失焦（用户在别的窗口干活）= 暂停
+  if (dwellLeftPage) { dwellActive.value = false; return } // 鼠标移出页面 = 暂停
   const idle = Date.now() - dwellLastActive >= DWELL_IDLE_MS
   if (idle) {
+    dwellActive.value = false
     if (!dwellIdle) { // 刚进入挂机：先把已累计的落库，之后不再计时
       dwellIdle = true
       reportDwell()
@@ -109,6 +113,7 @@ setInterval(() => {
     return
   }
   dwellIdle = false
+  dwellActive.value = true
   dwellSeconds.value++
   // 每 5 秒增量落库一次：关页瞬间 runtime 消息不可靠，靠周期上报保证时长不丢（最多丢最后 5 秒）
   if (dwellSeconds.value - reportedDwell >= 5) reportDwell()
@@ -365,6 +370,7 @@ onUnmounted(() => {
           :product="productDom"
           :view-count="totalViewCount"
           :dwell-text="dwellText"
+          :dwell-active="dwellActive"
           :viewer-avatars="viewerAvatars"
           :address="supplierAddress"
           :brief-address="supplierBriefAddress"
@@ -422,6 +428,7 @@ onUnmounted(() => {
           :product="productDom"
           :view-count="totalViewCount"
           :dwell-text="dwellText"
+          :dwell-active="dwellActive"
           :viewer-avatars="viewerAvatars"
           :address="supplierAddress"
           :brief-address="supplierBriefAddress"

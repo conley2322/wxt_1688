@@ -467,7 +467,8 @@ async function route(path, method, body, query) {
     if (!exist) {
       await db.put('suppliers', {
         name,
-        address: addr || bizRegAddr,
+        // 工商注册地址优先作为详细地址，没有工商信息时才用店铺页/档案地址兜底
+        address: bizRegAddr || addr,
         brief_address: brief,
         memberId,
         ...(businessInfo ? { business_info: businessInfo } : {}),
@@ -475,8 +476,12 @@ async function route(path, method, body, query) {
       })
     } else {
       let changed = false
-      if (shouldReplaceAddr(addr, exist.address)) { exist.address = addr; changed = true }
-      if (shouldReplaceAddr(bizRegAddr, exist.address)) { exist.address = bizRegAddr; changed = true }
+      if (bizRegAddr) {
+        // 已有工商注册地址时直接以工商地址为准，店铺页/档案地址不再覆盖
+        if (exist.address !== bizRegAddr) { exist.address = bizRegAddr; changed = true }
+      } else if (shouldReplaceAddr(addr, exist.address)) {
+        exist.address = addr; changed = true
+      }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
       if (memberId && !exist.memberId) { exist.memberId = memberId; changed = true }
       if (businessInfo) {

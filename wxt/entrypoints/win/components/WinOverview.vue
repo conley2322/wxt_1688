@@ -3,6 +3,7 @@ defineProps({
   product: { type: Object, default: () => ({}) },
   viewCount: { type: Number, default: 0 },
   dwellText: { type: String, default: '0秒' },
+  dwellActive: { type: Boolean, default: false },
   viewerAvatars: { type: Array, default: () => [] },
   address: { type: String, default: '' },
   briefAddress: { type: String, default: '' },
@@ -30,9 +31,10 @@ defineProps({
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           {{ viewCount }}次
         </span>
-        <span class="dwell-count" title="本次在详情页的停留时长">
+        <span class="dwell-count" :class="{ active: dwellActive }" :title="dwellActive ? '正在计时中（鼠标移出或 3 秒无操作会暂停）' : '已暂停计时，移动鼠标或操作页面后继续'">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           {{ dwellText }}
+          <span class="dwell-dot" :class="{ on: dwellActive }" aria-hidden="true"></span>
         </span>
         <span class="avatar-stack">
           <span
@@ -145,6 +147,32 @@ defineProps({
   font-size: 11px;
   color: #c9975c;
   white-space: nowrap;
+}
+
+.dwell-count.active {
+  color: #4a7c5e;
+}
+
+/* 计时状态小圆点：绿色 = 正在计时，灰色 = 暂停 */
+.dwell-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #cfcfcf;
+  margin-left: 1px;
+  flex-shrink: 0;
+  transition: background .2s;
+}
+
+.dwell-dot.on {
+  background: #3ecf6e;
+  box-shadow: 0 0 0 2px rgba(62, 207, 110, .22);
+  animation: dwell-dot-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes dwell-dot-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(62, 207, 110, .18); }
+  50% { box-shadow: 0 0 0 3px rgba(62, 207, 110, .32); }
 }
 
 .avatar-stack {

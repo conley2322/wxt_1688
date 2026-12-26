@@ -17,6 +17,8 @@ import { DEFAULT_BLOCKED_URLS } from '@/utils/blockedUrls.js'
 import BoxChartPreview from '../components/BoxChartPreview.vue'
 
 const appStore = useAppStore()
+// 设置分类页签：避免所有设置卡片堆在一页长滚动
+const settingsTab = ref('ai')
 
 // ── AI 分析配置（OpenAI 兼容接口，仅本机保存）──
 const aiConfig = ref({ ...AI_DEFAULTS })
@@ -694,6 +696,9 @@ async function autoSave() {
   <section>
     <h2 class="page-title">系统设置</h2>
 
+    <el-tabs v-model="settingsTab" class="settings-tabs">
+    <el-tab-pane label="AI 配置" name="ai">
+
     <!-- AI 分析配置：接口地址 / API Key / 模型（仅本机保存） -->
     <el-card style="margin-bottom:16px">
       <template #header>AI 分析配置（OpenAI 兼容接口）</template>
@@ -773,6 +778,9 @@ async function autoSave() {
         </el-form-item>
       </el-form>
     </el-card>
+    </el-tab-pane>
+
+    <el-tab-pane label="多人共享" name="sync">
     <el-card style="margin-bottom:16px">
       <template #header>服务器连接 · 多人共享</template>
 
@@ -861,7 +869,9 @@ async function autoSave() {
         </el-form-item>
       </el-form>
     </el-card>
+    </el-tab-pane>
 
+    <el-tab-pane label="页面与显示" name="page">
     <el-card style="margin-bottom:16px">
       <template #header>基础设置</template>
       <el-form label-width="140px">
@@ -962,6 +972,24 @@ async function autoSave() {
       </el-form>
     </el-card>
 
+    <!-- 富文本工具栏配置 -->
+    <el-card>
+      <template #header>评论编辑器工具栏（修改后自动保存）</template>
+      <el-form label-width="100px">
+        <el-form-item label="工具栏按钮">
+          <el-checkbox v-model="toolbarConfig.bold" @change="autoSave">加粗</el-checkbox>
+          <el-checkbox v-model="toolbarConfig.italic" @change="autoSave">斜体</el-checkbox>
+          <el-checkbox v-model="toolbarConfig.image" @change="autoSave">插入图片</el-checkbox>
+          <span class="switch-desc">评论框内可直接 Ctrl+V 粘贴截图</span>
+        </el-form-item>
+        <el-form-item label="全屏按钮">
+          <el-switch v-model="toolbarConfig.fullscreen" active-text="显示" inactive-text="隐藏" @change="autoSave" />
+        </el-form-item>
+      </el-form>
+    </el-card>
+    </el-tab-pane>
+
+    <el-tab-pane label="规则与屏蔽" name="rules">
     <!-- 屏蔽页面 URL：命中后整页不注入插件 UI -->
     <el-card style="margin-bottom:16px">
       <template #header>屏蔽页面 URL（命中后该页面不显示插件内容）</template>
@@ -1024,7 +1052,9 @@ async function autoSave() {
         </el-form-item>
       </el-form>
     </el-card>
+    </el-tab-pane>
 
+    <el-tab-pane label="数据与备份" name="data">
     <!-- 存储管理（单机版 IndexedDB） -->
     <el-card style="margin-bottom:16px">
       <template #header>
@@ -1117,27 +1147,15 @@ async function autoSave() {
         </template>
       </el-dialog>
     </el-card>
-
-    <!-- 富文本工具栏配置 -->
-    <el-card>
-      <template #header>评论编辑器工具栏（修改后自动保存）</template>
-      <el-form label-width="100px">
-        <el-form-item label="工具栏按钮">
-          <el-checkbox v-model="toolbarConfig.bold" @change="autoSave">加粗</el-checkbox>
-          <el-checkbox v-model="toolbarConfig.italic" @change="autoSave">斜体</el-checkbox>
-          <el-checkbox v-model="toolbarConfig.image" @change="autoSave">插入图片</el-checkbox>
-          <span class="switch-desc">评论框内可直接 Ctrl+V 粘贴截图</span>
-        </el-form-item>
-        <el-form-item label="全屏按钮">
-          <el-switch v-model="toolbarConfig.fullscreen" active-text="显示" inactive-text="隐藏" @change="autoSave" />
-        </el-form-item>
-      </el-form>
-    </el-card>
+    </el-tab-pane>
+    </el-tabs>
   </section>
 </template>
 
 <style scoped>
 .page-title { font-size: 20px; font-weight: 600; color: #303133; margin: 0 0 20px; }
+.settings-tabs :deep(.el-tabs__header) { margin-bottom: 16px; }
+.settings-tabs :deep(.el-tabs__content) { overflow: visible; }
 .switch-desc { font-size: 12px; color: #909399; margin-top: 4px; }
 .ai-providers { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 0; }
 .ai-providers .el-button + .el-button { margin-left: 8px; }
