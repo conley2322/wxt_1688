@@ -128,11 +128,13 @@ const MAIN_TABS = [
   { key: 'analysis', label: '数据', path: '/analysis' },
   { key: 'other', label: '其他品', path: '/supplier-products' },
   { key: 'chat', label: '聊天', path: '/supplier-chat' },
+  { key: 'supplierInfo', label: '供应商', path: '/supplier-info' },
 ]
 const currentTab = computed(() => {
   if (route.path.startsWith('/product')) return 'product'
   if (route.path.startsWith('/supplier-products')) return 'other'
   if (route.path.startsWith('/supplier-chat')) return 'chat'
+  if (route.path.startsWith('/supplier-info')) return 'supplierInfo'
   if (route.path.startsWith('/supplier')) return 'product'
   if (route.path.startsWith('/analysis')) return 'analysis'
   return 'product'
