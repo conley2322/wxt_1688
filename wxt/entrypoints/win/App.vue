@@ -151,9 +151,14 @@ async function loadSupplierProfile(name) {
     }
   } catch {}
 }
+// 后台隐藏页采集完工商信息/工厂名片后刷新当前供应商资料（面板评分/专票等立即更新）
+function onSupplierUpdated() {
+  if (store.currentSupplierName) loadSupplierProfile(store.currentSupplierName)
+}
 // ── 挂载时从页面抓取真实数据 ──
 onMounted(async () => {
   console.log('App mounted win页面')
+  window.addEventListener('alocs-supplier-updated', onSupplierUpdated)
 
   // 读取设置，决定是否停止页面加载（显式开启才停；默认值 false，见 stores/app.js）
   // 修复：原来的 `!== false` 判断在设置未写入时也会 window.stop()，
@@ -357,6 +362,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('alocs-supplier-updated', onSupplierUpdated)
   window.removeEventListener('resize', updateDockLayout)
   window.visualViewport?.removeEventListener('resize', updateDockLayout)
   document.removeEventListener('keydown', onDockKeydown)

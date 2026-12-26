@@ -91,6 +91,7 @@ function setupBusinessInfoFetch() {
           position: 'top-right',
           offset: 12,
         })
+        try { window.dispatchEvent(new CustomEvent('alocs-supplier-updated')) } catch {}
         return
       }
       if (msg?.type === 'factory-info-saved') {
@@ -106,6 +107,7 @@ function setupBusinessInfoFetch() {
           position: 'top-right',
           offset: 12,
         })
+        try { window.dispatchEvent(new CustomEvent('alocs-supplier-updated')) } catch {}
       }
     })
   } catch {}
