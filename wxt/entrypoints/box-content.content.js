@@ -94,23 +94,84 @@ function extractShopMemberId() {
   } catch {}
   return shopMemberId
 }
+const businessInfoAsked = new Set()
 async function syncShopAddress(pageSupplier) {
   if (!pageSupplier) return
   const now = Date.now()
   if (now - lastShopAddrCheck < 800) return
   lastShopAddrCheck = now
+  const memberId = extractShopMemberId()
+  // 店铺主页拿到 memberId 后，后台开一个隐藏页读取「主体资质」（工商信息）并落库（7 天内只查一次）
+  if (memberId && !businessInfoAsked.has(memberId)) {
+    businessInfoAsked.add(memberId)
+    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
+  }
   const addr = extractPageAddress()
   if (!addr) return
   const key = pageSupplier + '\n' + addr
   if (key === lastShopAddrKey) return
   lastShopAddrKey = key
   try {
-    const memberId = extractShopMemberId()
     await dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, memberId, address: addr })
     console.log('[box:shop] 已保存店铺地址：' + pageSupplier + ' → ' + addr + (memberId ? ' (' + memberId + ')' : ''))
   } catch (e) {
     console.warn('[box:shop] 保存店铺地址失败:', e)
   }
+}
+
+// ── 1688 工商主体资质页（wp.m.1688.com/page/businessinfor.html?memberId=b2b-xxx）──
+// 由 background 开隐藏标签页加载，页面渲染完成后提取字段并落库，然后通知 background 关闭标签页
+const BUSINESS_LABELS = ['公司名称', '注册资本', '统一社会信用代码', '注册号', '登记机关', '营业期限', '经营范围', '注册地址', '成立日期', '法定代表人', '企业类型', '年报时间']
+function parseBusinessInfo() {
+  const text = String(document.body?.innerText || '').replace(/\r/g, '')
+  const lines = text.split('\n').map(s => s.trim()).filter(Boolean)
+  const out = {}
+  for (let i = 0; i < lines.length; i++) {
+    const hit = BUSINESS_LABELS.find(l => lines[i].startsWith(l))
+    if (!hit) continue
+    let val = lines[i].slice(hit.length).replace(/^[:：]\s*/, '').trim()
+    let j = i + 1
+    if (!val && j < lines.length && !BUSINESS_LABELS.some(l => lines[j].startsWith(l))) {
+      val = lines[j]
+      j++
+    }
+    // 经营范围可能跨多行，拼到下一个字段标签前
+    if (hit === '经营范围') {
+      const parts = val ? [val] : []
+      while (j < lines.length && !BUSINESS_LABELS.some(l => lines[j].startsWith(l))) {
+        parts.push(lines[j])
+        j++
+      }
+      val = parts.join(' ')
+    }
+    if (val) out[hit] = val.slice(0, 800)
+  }
+  return out
+}
+async function setupBusinessInfoPage() {
+  const qs = new URLSearchParams(location.search)
+  const memberId = qs.get('memberId') || ''
+  if (!memberId) return
+  let info = null
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    const parsed = parseBusinessInfo()
+    if (parsed['公司名称'] || parsed['统一社会信用代码']) { info = parsed; break }
+    await new Promise(r => setTimeout(r, 500))
+  }
+  if (info) {
+    try {
+      await dataApi('/api/v1/suppliers', 'POST', {
+        name: info['公司名称'] || memberId,
+        memberId,
+        business_info: info,
+      })
+      console.log('[box:biz] 已保存工商信息：' + (info['公司名称'] || memberId) + ' ' + (info['统一社会信用代码'] || ''))
+    } catch (e) {
+      console.warn('[box:biz] 保存工商信息失败:', e)
+    }
+  }
+  try { await browser.runtime.sendMessage({ type: 'business-info-done', memberId, ok: !!info }) } catch {}
 }
 
 export default defineContentScript({
@@ -162,6 +223,12 @@ export default defineContentScript({
     if (location.pathname.startsWith('/app/ocms-fusion-components-1688/')) {
       console.log('[box] 旺旺客服页（IM），交给备注 Tab 注入流程')
       setupIm()
+      return
+    }
+    // 工商主体资质页（店铺主页 → 主体资质，隐藏标签页自动解析）：不注入任何 UI，只提取信息落库
+    if (host === 'wp.m.1688.com' && location.pathname === '/page/businessinfor.html') {
+      console.log('[box] 工商主体资质页，解析并保存')
+      setupBusinessInfoPage()
       return
     }
     // 工厂店卡片页（card.html，整页单工厂档案）+ 产品目录页（/factory/*.html?memberId=..，

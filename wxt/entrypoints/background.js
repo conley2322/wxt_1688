@@ -55,7 +55,31 @@ async function fetchFactoryInfo(url) {
 }
 
 export default defineBackground(() => {
-  browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // 工商主体资质页：由 background 开隐藏标签页加载（wp.m.1688.com 页面数据靠 JS 渲染），
+  // 内容脚本解析落库后发 business-info-done，这里关闭标签页；同一 memberId 7 天内只查一次
+  const businessInfoInflight = new Set()
+  async function openBusinessInfoTab(memberId) {
+    if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || businessInfoInflight.has(memberId)) return
+    const { businessInfoFetched = {} } = await browser.storage.local.get('businessInfoFetched')
+    if (Date.now() - (businessInfoFetched[memberId] || 0) < 7 * 86400000) return
+    businessInfoInflight.add(memberId)
+    try {
+      const tab = await browser.tabs.create({
+        url: 'https://wp.m.1688.com/page/businessinfor.html?memberId=' + encodeURIComponent(memberId) + '&bizCode=winport',
+        active: false,
+      })
+      // 超时兜底关闭，避免后台标签残留
+      setTimeout(() => {
+        try { browser.tabs.remove(tab.id).catch(() => {}) } catch {}
+        businessInfoInflight.delete(memberId)
+      }, 20000)
+    } catch (e) {
+      businessInfoInflight.delete(memberId)
+      throw e
+    }
+  }
+
+  browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'local-api') {
       handle(message.path, message.method, message.body).then(sendResponse)
       return true // 保持异步响应通道
@@ -80,6 +104,31 @@ export default defineBackground(() => {
       aiCtrls.get(message.requestId)?.abort()
       sendResponse({ code: 200 })
       return true
+    }
+    // 店铺主页发现 memberId 后，后台开隐藏标签页读取工商主体资质页
+    if (message?.type === 'fetch-business-info') {
+      openBusinessInfoTab(message.memberId)
+        .then(() => sendResponse({ code: 200 }))
+        .catch(e => sendResponse({ code: 500, message: e.message }))
+      return true
+    }
+    // 工商信息页解析落库完成：记录已查时间 + 关闭隐藏标签页
+    if (message?.type === 'business-info-done') {
+      const mid = message.memberId || ''
+      if (mid) {
+        businessInfoInflight.delete(mid)
+        if (message.ok) {
+          browser.storage.local.get('businessInfoFetched').then(({ businessInfoFetched = {} }) => {
+            businessInfoFetched[mid] = Date.now()
+            return browser.storage.local.set({ businessInfoFetched })
+          }).catch(() => {})
+        }
+      }
+      if (sender?.tab?.id) {
+        try { browser.tabs.remove(sender.tab.id).catch(() => {}) } catch {}
+      }
+      sendResponse({ code: 200 })
+      return
     }
     // 旺旺客服页：由 background 请求 1688 工厂页并解析工厂地址（content script 不能跨域）
     if (message?.type === 'fetch-factory-info') {

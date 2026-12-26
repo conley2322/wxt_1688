@@ -459,14 +459,30 @@ async function route(path, method, body, query) {
     const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
     const memberId = String(body.memberId || '').trim()
+    const businessInfo = body.business_info && typeof body.business_info === 'object' ? body.business_info : null
+    const bizRegAddr = businessInfo ? cleanAddress(businessInfo['注册地址'] || '') : ''
+    // 新地址是旧地址的前缀（如店铺页短地址 vs 工商注册地址）时保留更长更详细的旧地址
+    const shouldReplaceAddr = (next, cur) => !!next && next !== cur && !(cur && cur.startsWith(next) && cur.length > next.length)
     const exist = await findSupplierForAddress(name, memberId)
     if (!exist) {
-      await db.put('suppliers', { name, address: addr, brief_address: brief, memberId, created_at: Date.now() })
+      await db.put('suppliers', {
+        name,
+        address: addr || bizRegAddr,
+        brief_address: brief,
+        memberId,
+        ...(businessInfo ? { business_info: businessInfo } : {}),
+        created_at: Date.now(),
+      })
     } else {
       let changed = false
-      if (addr && exist.address !== addr) { exist.address = addr; changed = true }
+      if (shouldReplaceAddr(addr, exist.address)) { exist.address = addr; changed = true }
+      if (shouldReplaceAddr(bizRegAddr, exist.address)) { exist.address = bizRegAddr; changed = true }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
       if (memberId && !exist.memberId) { exist.memberId = memberId; changed = true }
+      if (businessInfo) {
+        exist.business_info = { ...(exist.business_info || {}), ...businessInfo }
+        changed = true
+      }
       if (changed) await db.put('suppliers', exist)
     }
     return ok({ name: exist ? exist.name : name })
@@ -674,6 +690,7 @@ async function route(path, method, body, query) {
         ...(sup?.loginIds || []),
         sup?.year || '',
         ...Object.values(archiveInfo || {}),
+        ...Object.values(sup?.business_info || {}),
       ]
       for (const c of supCmts) blobParts.push(stripHtml(c.text).slice(0, 1000))
       for (const p of prods) {
@@ -693,6 +710,7 @@ async function route(path, method, body, query) {
           brief_address: sup.brief_address || '',
           year: sup.year || '',
           info: archiveInfo,
+          business_info: sup.business_info || null,
           loginIds: sup.loginIds || [],
           profile_updated_at: sup.profile_updated_at || null,
         } : null,
@@ -1279,6 +1297,7 @@ async function route(path, method, body, query) {
       brief_address: s.brief_address || '',
       year: s.year || '',
       archive_info: info,
+      business_info: s.business_info || null,
       loginIds: s.loginIds || [],
       profile_updated_at: s.profile_updated_at || null,
       field_count: countFactoryFields(info),
