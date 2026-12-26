@@ -128,7 +128,9 @@ function renderChart() {
           symbolSize: 4,
           showSymbol: true,
           lineStyle: { width: 1.5, color: '#4f9c8a' },
-          itemStyle: { color: '#4f9c8a', borderColor: '#fff', borderWidth: 1 }
+          itemStyle: { color: '#4f9c8a', borderColor: '#fff', borderWidth: 1 },
+          label: { show: true, position: 'top', fontSize: 7, color: '#4f9c8a', formatter: p => p.value > 0 ? fmtDwellShort(p.value) : '' },
+          labelLayout: { hideOverlap: true }
         }
       ]
     : [
@@ -148,15 +150,17 @@ function renderChart() {
           data: dwellValues,
           barMaxWidth: 4,
           barGap: '15%',
-          itemStyle: { color: '#4f9c8a', borderRadius: [2, 2, 0, 0] }
+          itemStyle: { color: '#4f9c8a', borderRadius: [2, 2, 0, 0] },
+          label: { show: true, position: 'top', fontSize: 7, color: '#4f9c8a', formatter: p => p.value > 0 ? fmtDwellShort(p.value) : '' },
+          labelLayout: { hideOverlap: true }
         }
       ]
 
   chartInstance.setOption({
     // 两个 grid：上 82px 高（出现），下 66px 高（浏览+停留），右侧留出停留时长轴
     grid: [
-      { left: 30, right: 38, top: 2, height: 82 },
-      { left: 30, right: 38, top: 92, height: 66 }
+      { left: 30, right: 44, top: 2, height: 82 },
+      { left: 30, right: 44, top: 92, height: 66 }
     ],
     // 悬停时上下竖向指示线联动
     axisPointer: {
@@ -197,7 +201,7 @@ function renderChart() {
         splitLine: { lineStyle: { color: '#f7f4ef' } }
       },
       {
-        type: 'value', min: 0, max: maxDwell, splitNumber: 2, gridIndex: 1,
+        type: 'value', min: 0, max: maxDwell, splitNumber: 2, gridIndex: 1, position: 'right',
         axisLabel: { fontSize: 8, color: '#4f9c8a', formatter: v => fmtDwellShort(v) },
         axisLine: { show: false }, axisTick: { show: false },
         splitLine: { show: false }
@@ -225,10 +229,9 @@ function renderChart() {
   }, true)
 }
 
-function onStorageChange(changes, area) {
-  if (area !== 'local' || !changes.boxChartStyle) return
+function onStorageChange(changes) {
+  if (!changes?.boxChartStyle) return
   chartStyle.value = changes.boxChartStyle.newValue === 'line' ? 'line' : 'dual'
-  nextTick(renderChart)
 }
 
 onMounted(async () => {
@@ -246,6 +249,7 @@ onUnmounted(() => {
 })
 watch(() => info.value?.my_views_timeline, () => nextTick(renderChart))
 watch(hasChartData, (v) => { if (v) nextTick(renderChart) })
+watch(chartStyle, () => nextTick(renderChart))
 
 // 小圆点颜色：绿色=看过，灰色=没看过
 const dotColor = computed(() => (iHaveViewed.value ? '#52c41a' : '#d9d9d9'))
