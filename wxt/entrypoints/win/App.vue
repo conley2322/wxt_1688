@@ -19,8 +19,8 @@ const supplierAddress = ref('')
 const supplierBriefAddress = ref('')
 // ── 详情页停留计时（借鉴 time-tracker-4-browser 的机制，MIT）：
 //    页面每秒累加、每 5 秒把增量落库（关页/崩溃最多丢 5 秒，不存在关页时一次性总结报）；
-//    暂停条件（任一即暂停）：页面不可见、浏览器窗口失焦（用户在别的窗口干活）、
-//    用户空闲 ≥60 秒无鼠标/键盘/滚动操作（挂机不计入停留）；
+//    暂停条件（任一即暂停）：页面不可见、浏览器窗口失焦、鼠标移出页面、
+//    用户 3 秒内无鼠标/键盘/滚动操作（挂机不计入停留）；
 //    时长并入 (offer_id, viewed_at) 那条流水——每次进入都是一条新流水（进→关=一个闭环），
 //    显示上每个周期只有一条时长、无数据不显示 ──
 const dwellSeconds = ref(0)
@@ -55,10 +55,11 @@ window.addEventListener('visibilitychange', () => {
 window.addEventListener('blur', reportDwell)
 window.addEventListener('pagehide', reportDwell)
 
-// ── 空闲检测（移植 tt4b IdleDetector）：≥60 秒无鼠标/键盘/滚动 → 挂机暂停计时 ──
-const DWELL_IDLE_MS = 60 * 1000
-let dwellLastActive = Date.now()
-let dwellIdle = false
+// ── 空闲检测：3 秒内无鼠标/键盘/滚动 → 视为离开页面，暂停计时；鼠标移出页面立即停止 ──
+const DWELL_IDLE_MS = 3 * 1000
+let dwellLastActive = 0 // 初始为 0：必须先有页面内操作才开始计时
+let dwellIdle = true
+let dwellLeftPage = false
 const dwellMarkActive = (() => {
   let last = 0
   return () => {
@@ -68,15 +69,37 @@ const dwellMarkActive = (() => {
     dwellLastActive = now
   }
 })()
+function dwellOnMouseLeave() {
+  dwellLeftPage = true
+  dwellIdle = true
+  dwellLastActive = 0
+  reportDwell()
+}
+function dwellOnMouseEnter() {
+  dwellLeftPage = false
+  dwellIdle = false
+  dwellLastActive = Date.now()
+}
+// 鼠标移出页面（移到浏览器地址栏/其他窗口）立即停止计时；移回页面恢复
+document.addEventListener('mouseleave', dwellOnMouseLeave)
+document.addEventListener('mouseenter', dwellOnMouseEnter)
+window.addEventListener('mouseout', (e) => {
+  if (!e.relatedTarget) dwellOnMouseLeave()
+})
 // 注意：不能开 capture——scroll 用捕获会把 1688 页面里轮播图/懒加载的「程序化滚动」
 // 也收进来，空闲检测永不触发（32 分钟假停留的元凶）。冒泡阶段 window 只收用户滚页面。
-for (const ev of ['mousedown', 'mousemove', 'keydown', 'scroll', 'wheel', 'touchstart']) {
+for (const ev of ['mousedown', 'keydown', 'scroll', 'wheel', 'touchstart']) {
   window.addEventListener(ev, dwellMarkActive, { passive: true })
 }
+window.addEventListener('mousemove', () => {
+  dwellLeftPage = false
+  dwellMarkActive()
+}, { passive: true })
 
 setInterval(() => {
   if (document.visibilityState !== 'visible') return // 切走（含切到其他产品页）= 暂停，不计时也不写库
   if (!document.hasFocus()) return // 浏览器窗口失焦（用户在别的窗口干活）= 暂停
+  if (dwellLeftPage) return // 鼠标移出页面 = 暂停
   const idle = Date.now() - dwellLastActive >= DWELL_IDLE_MS
   if (idle) {
     if (!dwellIdle) { // 刚进入挂机：先把已累计的落库，之后不再计时
