@@ -1,5 +1,14 @@
 [
   {
+    "id": "builtin-1.2.16",
+    "version": "1.2.16",
+    "title": "小屏横向嵌入改为按视口宽度实时切换，拖动控制台/缩放窗口立即生效",
+    "status": "published",
+    "created_at": "2026-12-26T06:35:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【修复】小屏判定改为优先按视口宽度（&lt; 1900px）实时切换顶部横向嵌入，不再依赖 1688 主内容 left 是否随窗口重排</li><li>【修复】监听 window resize、visualViewport resize 与页面根元素 ResizeObserver，拖动控制台改变宽度时展开面板立即切换为顶部横向嵌入</li></ul>"
+  },
+  {
     "id": "builtin-1.2.15",
     "version": "1.2.15",
     "title": "小屏展开改为顶部横向嵌入；新增其他品/聊天 Tab 与供应商地址展示",

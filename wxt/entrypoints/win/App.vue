@@ -231,8 +231,11 @@ const compactMode = ref(false)
 const compactSlotEl = ref(null)
 const DOCK_MIN_WIDTH = 260
 const DOCK_MAX_WIDTH = 460
+// 视口宽度小于该值时直接切换为顶部横向嵌入（不依赖 1688 主内容 left 是否随窗口重排）
+const DOCK_COMPACT_VIEWPORT = 1900
 const dockTimers = []
 let dockResizeObserver = null
+let viewportResizeObserver = null
 let compactSlotNode = null
 
 function findMainContentEl() {
@@ -268,8 +271,9 @@ function removeCompactSlot() {
 function updateDockLayout() {
   const mainEl = findMainContentEl()
   const mainLeft = mainEl ? Math.max(0, Math.round(mainEl.getBoundingClientRect().left)) : 0
-  // 左侧留白不足（主内容 left < 260）→ 展开改为顶部横向嵌入，避免挡住主图
-  const compact = !!mainEl && mainLeft < DOCK_MIN_WIDTH
+  // 小屏判定：视口宽度不足 或 左侧留白不足 260px → 展开改为顶部横向嵌入，避免挡住主图
+  const compact = window.innerWidth < DOCK_COMPACT_VIEWPORT
+    || (!!mainEl && mainLeft < DOCK_MIN_WIDTH)
   if (compact !== compactMode.value) compactMode.value = compact
   if (compact) ensureCompactSlot()
   else removeCompactSlot()
@@ -299,8 +303,14 @@ function onDockOutsideClick(e) {
 onMounted(() => {
   updateDockLayout()
   window.addEventListener('resize', updateDockLayout)
+  window.visualViewport?.addEventListener('resize', updateDockLayout)
   document.addEventListener('keydown', onDockKeydown)
   document.addEventListener('mousedown', onDockOutsideClick)
+  // 拖动控制台/缩放窗口时，页面根元素尺寸变化也要实时重算（不依赖 1688 主内容是否重排）
+  if (typeof ResizeObserver !== 'undefined') {
+    viewportResizeObserver = new ResizeObserver(() => updateDockLayout())
+    viewportResizeObserver.observe(document.documentElement)
+  }
   // 1688 详情页异步渲染，主内容节点稍后才出现，延迟重算几次
   ;[300, 800, 1500, 3000].forEach(ms => {
     dockTimers.push(setTimeout(updateDockLayout, ms))
@@ -309,10 +319,12 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateDockLayout)
+  window.visualViewport?.removeEventListener('resize', updateDockLayout)
   document.removeEventListener('keydown', onDockKeydown)
   document.removeEventListener('mousedown', onDockOutsideClick)
   dockTimers.forEach(t => clearTimeout(t))
   if (dockResizeObserver) { dockResizeObserver.disconnect(); dockResizeObserver = null }
+  if (viewportResizeObserver) { viewportResizeObserver.disconnect(); viewportResizeObserver = null }
   removeCompactSlot()
 })
 
