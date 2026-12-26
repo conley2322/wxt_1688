@@ -519,8 +519,17 @@ const factoryCardRows = computed(() => groupFactoryInfo(factoryCardInfo.value))
 const factoryScore = computed(() => factoryMeta.value?.factory_score ?? currentGroup.value?.archive?.factory_score ?? null)
 const factoryLevel = computed(() => factoryMeta.value?.factory_level || currentGroup.value?.archive?.factory_level || '')
 const factoryReasons = computed(() => factoryMeta.value?.factory_reasons || currentGroup.value?.archive?.factory_reasons || [])
-// 供应商 ID（memberId）与商品 ID（offer_id）展示；没有时给出明确提示
+// 供应商 ID（memberId 优先，没有则显示登录名）与商品 ID（offer_id）展示；没有时给出明确提示
 const currentMemberId = computed(() => factoryMeta.value?.memberId || currentGroup.value?.archive?.memberId || '')
+const currentLoginId = computed(() => {
+  const ids = factoryMeta.value?.loginIds || currentGroup.value?.archive?.loginIds || []
+  return ids[0] || ''
+})
+const currentSupplierIdText = computed(() => {
+  if (currentMemberId.value) return currentMemberId.value
+  if (currentLoginId.value) return currentLoginId.value + '（登录名）'
+  return '未获取到供应商 ID'
+})
 const currentProductIds = computed(() => [...new Set((currentGroup.value?.products || []).map(p => String(p.offer_id || '')).filter(Boolean))])
 // 工厂地址：优先详细地址（档案接口/分组接口），没有则回退详情页采集的简略地址
 const currentDetailAddress = computed(() => factoryMeta.value?.address || currentGroup.value?.archive?.address || '')
@@ -914,8 +923,8 @@ async function deleteSupplier(name) {
               <span v-if="factoryMeta?.year">年限 {{ factoryMeta.year }}</span>
               <span v-if="factoryMeta?.loginIds && factoryMeta.loginIds.length">登录 ID {{ factoryMeta.loginIds.join(' / ') }}</span>
               <span v-if="factoryMeta?.profile_updated_at">更新于 {{ fmtProfileTime(factoryMeta.profile_updated_at) }}</span>
-              <span class="f-id" :class="{ missing: !currentMemberId }" :title="currentMemberId ? '供应商 ID：' + currentMemberId : '进入该供应商商品详情页或店铺页会自动补采'">
-                供应商 ID：{{ currentMemberId || '未获取到供应商 ID' }}
+              <span class="f-id" :class="{ missing: !currentMemberId && !currentLoginId }" :title="currentMemberId ? '供应商 ID：' + currentMemberId : (currentLoginId ? '登录名：' + currentLoginId : '进入该供应商商品详情页或店铺页会自动补采')">
+                供应商 ID：{{ currentSupplierIdText }}
               </span>
               <span class="f-id" :class="{ missing: !currentProductIds.length }" :title="currentProductIds.length ? currentProductIds.join(' / ') : '打开该供应商的商品详情页后会自动记录商品 ID'">
                 商品 ID：{{ currentProductIds.length ? currentProductIds.slice(0, 6).join(' / ') + (currentProductIds.length > 6 ? ` 等 ${currentProductIds.length} 个` : '') : '未获取到商品 ID' }}

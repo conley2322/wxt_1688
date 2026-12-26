@@ -119,6 +119,12 @@ export default defineBackground(() => {
       existingBiz = res?.data?.business_info
       // 已有完整工商信息：直接通知发起页（提示已存在），不再重复打开隐藏页
       if (bizComplete(existingBiz)) {
+        // 详情页只有登录名时，顺手清掉旧版误存成买家 ID 的 memberId
+        if (!memberId && loginId && res?.data?.memberId) {
+          try {
+            await handle('/api/v1/suppliers', 'POST', { name: res.data.name, loginId, memberId: '', clear_member_id: true })
+          } catch {}
+        }
         if (requesterTabId != null) {
           try {
             browser.tabs.sendMessage(requesterTabId, {

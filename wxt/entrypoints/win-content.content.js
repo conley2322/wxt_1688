@@ -68,14 +68,17 @@ async function extractSellerIds() {
     try {
       const html = document.documentElement.innerHTML
       const pick = (re) => (html.match(re) || [])[1] || ''
+      // 只从卖家字段取 b2b memberId；页面里通用的 "memberId":"b2b-..." 可能是当前登录买家，不能当卖家 ID
       const memberId = pick(/"sellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
         || pick(/"frontSellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
         || pick(/"sellerModel"\s*:\s*\{[^}]*"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
-        || pick(/"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
-      let loginId = pick(/"sellerLoginId"\s*:\s*"([^"]+)"/i)
-        || pick(/"frontSellerMemberId"\s*:\s*"([^"]+)"/i)
-        || pick(/"sellerMemberId"\s*:\s*"([^"]+)"/i)
-      if (!isValidLoginId(loginId)) loginId = ''
+      // 登录名候选：sellerMemberId（部分卖家这里是登录名）→ frontSellerMemberId → sellerLoginId
+      const loginCandidates = [
+        pick(/"sellerMemberId"\s*:\s*"([^"]+)"/i),
+        pick(/"frontSellerMemberId"\s*:\s*"([^"]+)"/i),
+        pick(/"sellerLoginId"\s*:\s*"([^"]+)"/i),
+      ]
+      const loginId = loginCandidates.find(isValidLoginId) || ''
       if (memberId || loginId) return { memberId, loginId }
     } catch {}
     await new Promise(r => setTimeout(r, 400))

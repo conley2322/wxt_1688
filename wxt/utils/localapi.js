@@ -502,7 +502,17 @@ async function route(path, method, body, query) {
         exist.address = addr; changed = true
       }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
-      if (memberId && !exist.memberId) { exist.memberId = memberId; changed = true }
+      if (body.clear_member_id && exist.memberId) {
+        delete exist.memberId
+        changed = true
+      } else if (memberId && !exist.memberId) {
+        exist.memberId = memberId
+        changed = true
+      } else if (!memberId && loginId && exist.memberId) {
+        // 详情页只有登录名（没有卖家 b2b memberId）时，清掉旧版误存成买家的 memberId
+        delete exist.memberId
+        changed = true
+      }
       if (loginId && !(exist.loginIds || []).includes(loginId)) {
         exist.loginIds = [...(exist.loginIds || []), loginId]
         changed = true

@@ -1,5 +1,14 @@
 [
   {
+    "id": "builtin-1.2.29",
+    "version": "1.2.29",
+    "title": "修复卖家标识为登录名时取到买家ID的问题",
+    "status": "published",
+    "created_at": "2026-12-26T13:32:28.906Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【修复】部分详情页没有卖家 b2b memberId，只有登录名（如 zyguijiao1389、ayangqiang1677），旧逻辑会误取页面里的买家 memberId，导致工商/工厂信息采集失败或存到错误供应商</li><li>【修复】只从 sellerMemberId/frontSellerMemberId/sellerModel 中提取 b2b memberId，不再使用页面通用 memberId；登录名依次从卖家字段中取第一个有效值</li><li>【优化】后台「供应商 ID」在拿不到 memberId 时显示卖家登录名，并自动清理旧版误存的买家 ID</li></ul>"
+  },
+  {
     "id": "builtin-1.2.28",
     "version": "1.2.28",
     "title": "修复登录名型卖家无法采集工商/工厂信息",
