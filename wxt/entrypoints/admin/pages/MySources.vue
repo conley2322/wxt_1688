@@ -189,7 +189,10 @@ const tabItems = computed(() => tabOrder.value.map(k => RIGHT_TABS.find(t => t.k
 let dragTab = null
 function onTabDragStart(k, e) {
   dragTab = k
-  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', k)
+  }
 }
 function onTabDrop(k) {
   if (!dragTab || dragTab === k) { dragTab = null; return }
@@ -204,11 +207,12 @@ async function loadTabOrder() {
   try {
     const { imSourceTabsOrder } = await browser.storage.local.get('imSourceTabsOrder')
     if (Array.isArray(imSourceTabsOrder)) {
-      const saved = imSourceTabsOrder.filter(k => RIGHT_TABS.some(t => t.key === k))
+      // 按保存的顺序还原（去重、过滤已删除页签）
+      const saved = [...new Set(imSourceTabsOrder)].filter(k => RIGHT_TABS.some(t => t.key === k))
+      const out = [...saved]
       // 新增页签按默认位置插入（不粗暴追加到末尾，老用户顺序也不乱）
-      const out = []
       for (const t of RIGHT_TABS) {
-        if (saved.includes(t.key)) { out.push(t.key); continue }
+        if (out.includes(t.key)) continue
         const idx = RIGHT_TABS.findIndex(x => x.key === t.key)
         let insertAt = out.length
         for (let i = idx - 1; i >= 0; i--) {

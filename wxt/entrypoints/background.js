@@ -56,13 +56,23 @@ async function fetchFactoryInfo(url) {
 
 export default defineBackground(() => {
   // 工商主体资质页：由 background 开隐藏标签页加载（wp.m.1688.com 页面数据靠 JS 渲染），
-  // 内容脚本解析落库后发 business-info-done，这里关闭标签页；同一 memberId 7 天内只查一次
+  // 内容脚本解析落库后发 business-info-done，这里关闭标签页并通知发起页弹提示；
+  // 供应商已有 business_info 时不再打开；失败/无结果 10 分钟内不重复尝试
   const businessInfoInflight = new Set()
-  async function openBusinessInfoTab(memberId) {
+  const businessInfoRequesters = new Map()
+  async function openBusinessInfoTab(memberId, requesterTabId = null) {
     if (!memberId || !/^b2b-[a-z0-9]+$/i.test(memberId) || businessInfoInflight.has(memberId)) return
-    const { businessInfoFetched = {} } = await browser.storage.local.get('businessInfoFetched')
-    if (Date.now() - (businessInfoFetched[memberId] || 0) < 7 * 86400000) return
+    try {
+      const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(memberId), 'GET')
+      const info = res?.data?.business_info
+      if (info && typeof info === 'object' && Object.keys(info).length) return
+    } catch {}
+    const { businessInfoAttempts = {} } = await browser.storage.local.get('businessInfoAttempts')
+    if (Date.now() - (businessInfoAttempts[memberId] || 0) < 10 * 60 * 1000) return
+    businessInfoAttempts[memberId] = Date.now()
+    await browser.storage.local.set({ businessInfoAttempts }).catch(() => {})
     businessInfoInflight.add(memberId)
+    if (requesterTabId != null) businessInfoRequesters.set(memberId, requesterTabId)
     try {
       const tab = await browser.tabs.create({
         url: 'https://wp.m.1688.com/page/businessinfor.html?memberId=' + encodeURIComponent(memberId) + '&bizCode=winport',
@@ -72,9 +82,11 @@ export default defineBackground(() => {
       setTimeout(() => {
         try { browser.tabs.remove(tab.id).catch(() => {}) } catch {}
         businessInfoInflight.delete(memberId)
+        businessInfoRequesters.delete(memberId)
       }, 20000)
     } catch (e) {
       businessInfoInflight.delete(memberId)
+      businessInfoRequesters.delete(memberId)
       throw e
     }
   }
@@ -105,23 +117,29 @@ export default defineBackground(() => {
       sendResponse({ code: 200 })
       return true
     }
-    // 店铺主页发现 memberId 后，后台开隐藏标签页读取工商主体资质页
+    // 店铺主页/商品详情页发现 memberId 后，后台开隐藏标签页读取工商主体资质页
     if (message?.type === 'fetch-business-info') {
-      openBusinessInfoTab(message.memberId)
+      openBusinessInfoTab(message.memberId, sender?.tab?.id ?? null)
         .then(() => sendResponse({ code: 200 }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
     }
-    // 工商信息页解析落库完成：记录已查时间 + 关闭隐藏标签页
+    // 工商信息页解析落库完成：通知发起页弹右上角提示 + 关闭隐藏标签页
     if (message?.type === 'business-info-done') {
       const mid = message.memberId || ''
       if (mid) {
         businessInfoInflight.delete(mid)
-        if (message.ok) {
-          browser.storage.local.get('businessInfoFetched').then(({ businessInfoFetched = {} }) => {
-            businessInfoFetched[mid] = Date.now()
-            return browser.storage.local.set({ businessInfoFetched })
-          }).catch(() => {})
+        const requester = businessInfoRequesters.get(mid)
+        businessInfoRequesters.delete(mid)
+        if (message.ok && requester != null) {
+          try {
+            browser.tabs.sendMessage(requester, {
+              type: 'business-info-saved',
+              memberId: mid,
+              info: message.info || {},
+              name: message.name || '',
+            }).catch(() => {})
+          } catch {}
         }
       }
       if (sender?.tab?.id) {

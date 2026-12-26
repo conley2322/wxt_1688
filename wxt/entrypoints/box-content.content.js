@@ -171,7 +171,15 @@ async function setupBusinessInfoPage() {
       console.warn('[box:biz] 保存工商信息失败:', e)
     }
   }
-  try { await browser.runtime.sendMessage({ type: 'business-info-done', memberId, ok: !!info }) } catch {}
+  try {
+    await browser.runtime.sendMessage({
+      type: 'business-info-done',
+      memberId,
+      ok: !!info,
+      info: info || {},
+      name: info?.['公司名称'] || '',
+    })
+  } catch {}
 }
 
 export default defineContentScript({
@@ -296,6 +304,17 @@ export default defineContentScript({
         customClass: 'alocs-page-notify',
       })
     }
+
+    // 后台隐藏页采集完工商信息后，右上角提示拿到了哪些信息
+    try {
+      browser.runtime.onMessage.addListener((msg) => {
+        if (msg?.type !== 'business-info-saved') return
+        const info = msg.info || {}
+        const name = info['公司名称'] || msg.name || ''
+        const credit = info['统一社会信用代码'] || ''
+        notify(`已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
+      })
+    } catch {}
 
     // 共享的本地数据缓存（offer_id → 卡片信息）—— 已提升到 main() 顶部（工厂店分支提前 return，见顶部注释）
 

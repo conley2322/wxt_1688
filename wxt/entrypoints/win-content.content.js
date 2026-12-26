@@ -1,7 +1,7 @@
 // entrypoints/win-content.content.js — 单机版：无需登录，直接注入协作浮窗
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElNotification } from 'element-plus'
 import 'element-plus/dist/index.css'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import router from '../entrypoints/win/router.js'
@@ -56,6 +56,44 @@ async function setupCleanUrl() {
   else document.addEventListener('DOMContentLoaded', mount, { once: true })
 }
 
+// 详情页没有工商字段，但内嵌数据里有卖家 sellerMemberId，可据此触发工商主体资质页采集
+async function extractSellerMemberId() {
+  const deadline = Date.now() + 12000
+  while (Date.now() < deadline) {
+    try {
+      const html = document.documentElement.innerHTML
+      const m = html.match(/"sellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        || html.match(/"frontSellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        || html.match(/"sellerModel"\s*:\s*\{[^}]*"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+      if (m) return m[1]
+    } catch {}
+    await new Promise(r => setTimeout(r, 400))
+  }
+  return ''
+}
+function setupBusinessInfoFetch() {
+  extractSellerMemberId().then(memberId => {
+    if (!memberId) return
+    try { browser.runtime.sendMessage({ type: 'fetch-business-info', memberId }).catch(() => {}) } catch {}
+  })
+  try {
+    browser.runtime.onMessage.addListener((msg) => {
+      if (msg?.type !== 'business-info-saved') return
+      const info = msg.info || {}
+      const name = info['公司名称'] || msg.name || ''
+      const credit = info['统一社会信用代码'] || ''
+      ElNotification({
+        title: 'ALOCS 1688',
+        message: `已获取工商信息：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
+        type: 'success',
+        duration: 4500,
+        position: 'top-right',
+        offset: 12,
+      })
+    })
+  } catch {}
+}
+
 function showToast(text) {
   const el = document.createElement('div')
   el.textContent = text
@@ -105,5 +143,6 @@ export default defineContentScript({
       },
     })
     ui.mount()
+    setupBusinessInfoFetch()
   },
 })

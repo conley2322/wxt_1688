@@ -1221,6 +1221,21 @@ async function route(path, method, body, query) {
     await db.put('suppliers', s)
     return ok({ name, login_id: loginId })
   }
+  // GET /api/v1/suppliers/by-memberid?memberId=b2b-xxx — 按会员 ID 读取供应商（用于判断是否已采集工商信息）
+  if (path === '/api/v1/suppliers/by-memberid' && method === 'GET') {
+    const memberId = String(query.memberId || '').trim()
+    if (!memberId) return ok(null)
+    const list = await db.all('suppliers')
+    const s = list.find(x => x.memberId === memberId) || null
+    if (!s) return ok(null)
+    return ok({
+      name: s.name,
+      memberId: s.memberId || '',
+      address: cleanAddress(s.address || ''),
+      brief_address: s.brief_address || '',
+      business_info: s.business_info || null,
+    })
+  }
   // GET /api/v1/suppliers/by-loginid?login_id=xx
   const mSupByLogin = path === '/api/v1/suppliers/by-loginid'
   if (mSupByLogin && method === 'GET') {
