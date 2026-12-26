@@ -11,6 +11,7 @@ import ViewTimeline from '@/entrypoints/win/components/ViewTimeline.vue'
 echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
 const store = useApiStore()
+const props = defineProps({ compact: { type: Boolean, default: false } })
 
 const loading = ref(false)
 const stats = ref(null)
@@ -95,11 +96,15 @@ function renderTrend() {
     )
   }
   trendChart.setOption({
-    grid: { left: 28, right: 12, top: 28, bottom: 22 },
+    grid: props.compact
+      ? { left: 26, right: 8, top: 18, bottom: 14 }
+      : { left: 28, right: 12, top: 28, bottom: 22 },
     tooltip: { trigger: 'axis' },
     legend: {
       data: legendData, top: 0, right: 0,
-      itemWidth: 14, itemHeight: 8, textStyle: { fontSize: 11, color: '#666' },
+      itemWidth: props.compact ? 10 : 14,
+      itemHeight: props.compact ? 6 : 8,
+      textStyle: { fontSize: props.compact ? 10 : 11, color: '#666' },
     },
     xAxis: {
       type: 'category', data: mine.map(d => d.date), boundaryGap: false,
@@ -127,7 +132,9 @@ function renderHour() {
   if (!hourChart) hourChart = echarts.init(hourEl.value)
   const data = stats.value.hourly || []
   hourChart.setOption({
-    grid: { left: 28, right: 12, top: 16, bottom: 22 },
+    grid: props.compact
+      ? { left: 24, right: 8, top: 8, bottom: 14 }
+      : { left: 28, right: 12, top: 16, bottom: 22 },
     tooltip: {
       trigger: 'axis',
       formatter: (p) => `${p[0].name}时 · 浏览 ${p[0].value} 次`,
@@ -164,6 +171,17 @@ function onResize() {
   hourChart?.resize()
 }
 
+// 侧边/顶部横向切换时容器结构变化，重建图表
+watch(() => props.compact, async () => {
+  trendChart?.dispose(); trendChart = null
+  hourChart?.dispose(); hourChart = null
+  await nextTick()
+  if (stats.value) {
+    renderTrend()
+    renderHour()
+  }
+})
+
 onMounted(() => window.addEventListener('resize', onResize))
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
@@ -173,7 +191,39 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="analysis-page">
+  <!-- 小屏顶部横向嵌入：指标在左，两张图并排在右，不纵向滚动 -->
+  <div v-if="compact" class="analysis-compact">
+    <div v-if="!store.currentOfferId || loading" class="tip">{{ loading ? '加载中…' : '暂无数据' }}</div>
+    <template v-else-if="stats">
+      <div class="ac-metrics">
+        <div class="ac-metric"><b class="blue">{{ stats.totals.view_count }}</b><span>累计浏览</span></div>
+        <div class="ac-metric"><b class="orange">{{ stats.totals.appear_count }}</b><span>累计出现</span></div>
+        <div class="ac-metric"><b class="green">{{ stats.totals.comment_count }}</b><span>我的笔记</span></div>
+        <div class="ac-metric"><b class="purple">{{ stats.supplier_viewed_count }}</b><span>同店已看</span></div>
+      </div>
+      <div class="ac-charts">
+        <div class="ac-chart-block">
+          <div class="ac-chart-head">
+            <span>出现 / 浏览趋势</span>
+            <span class="ac-range">
+              <i
+                v-for="d in [7, 14, 30]" :key="d"
+                :class="{ active: range === d }"
+                @click="changeRange(d)"
+              >{{ d }}天</i>
+            </span>
+          </div>
+          <div ref="trendEl" class="ac-chart"></div>
+        </div>
+        <div class="ac-chart-block">
+          <div class="ac-chart-head"><span>24 小时浏览时段</span></div>
+          <div ref="hourEl" class="ac-chart"></div>
+        </div>
+      </div>
+    </template>
+  </div>
+
+  <div v-else class="analysis-page">
     <div v-if="!store.currentOfferId || loading" class="tip">{{ loading ? '加载中…' : '暂无数据' }}</div>
 
     <template v-else-if="stats">
@@ -316,4 +366,94 @@ onBeforeUnmount(() => {
 }
 .time-label { color: #999; }
 .time-val { color: #333; }
+
+/* ── 小屏顶部横向嵌入 ── */
+.analysis-compact {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.analysis-compact .tip {
+  flex: 1;
+  align-self: center;
+  padding: 0;
+}
+.ac-metrics {
+  flex: 0 0 190px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  align-content: center;
+}
+.ac-metric {
+  background: #fafbfc;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  padding: 4px;
+  text-align: center;
+}
+.ac-metric b {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.ac-metric b.blue { color: #1677ff; }
+.ac-metric b.orange { color: #ff6a00; }
+.ac-metric b.green { color: #52c41a; }
+.ac-metric b.purple { color: #9b59b6; }
+.ac-metric span {
+  font-size: 10px;
+  color: #999;
+}
+.ac-charts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+.ac-chart-block {
+  flex: 1;
+  min-width: 0;
+  background: #fafbfc;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  padding: 3px 5px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+.ac-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #333;
+  line-height: 16px;
+}
+.ac-range {
+  display: inline-flex;
+  gap: 4px;
+}
+.ac-range i {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 10px;
+  color: #999;
+  cursor: pointer;
+}
+.ac-range i.active {
+  color: #1677ff;
+  font-weight: 600;
+}
+.ac-chart {
+  width: 100%;
+  height: 66px;
+  flex-shrink: 0;
+}
 </style>

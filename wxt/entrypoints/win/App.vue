@@ -360,7 +360,9 @@ onUnmounted(() => {
           <button type="button" class="embed-collapse" title="收起（Esc）" @click="expanded = false">收起 «</button>
         </div>
         <div class="embed-body">
-          <router-view />
+          <router-view v-slot="{ Component }">
+            <component :is="Component" :compact="true" />
+          </router-view>
         </div>
       </div>
     </div>
@@ -595,23 +597,10 @@ onUnmounted(() => {
 .embed-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 8px 12px;
   box-sizing: border-box;
 }
-.embed-body :deep(.analysis-page) {
-  min-height: 0;
-  padding: 0;
-  gap: 8px;
-}
-.embed-body :deep(.comment-page) {
-  height: auto;
-}
-.embed-body :deep(.others-wrap) {
-  overflow: visible;
-  padding: 0 0 6px;
-}
-
 /* ── 主 Tab 栏 ── */
 .main-tabs {
   display: flex;

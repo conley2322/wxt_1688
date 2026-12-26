@@ -5,6 +5,7 @@ import { api } from '@/utils/dataClient.js'
 import { classifyChat } from '@/utils/chatFilter.js'
 
 const store = useApiStore()
+defineProps({ compact: { type: Boolean, default: false } })
 const messages = ref([])
 const loading = ref(false)
 const hideNoise = ref(true)
@@ -59,7 +60,7 @@ function preview(m) {
 </script>
 
 <template>
-  <div class="sup-chat">
+  <div class="sup-chat" :class="{ compact }">
     <div class="sc-head">
       <span class="sc-status" :class="{ chatted: summary.chatted }">
         <i class="sc-dot" />{{ loading ? '加载中…' : summary.text }}
@@ -190,5 +191,50 @@ function preview(m) {
   color: #333;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+/* 小屏顶部横向嵌入：状态在左、消息卡片横向滚动，不纵向滚动 */
+.sup-chat.compact {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  height: 100%;
+  overflow: hidden;
+}
+.sup-chat.compact .sc-head {
+  flex: 0 0 140px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 8px 0 0;
+  border-right: 1px solid #f0f0f0;
+}
+.sup-chat.compact .sc-status {
+  white-space: normal;
+  line-height: 1.45;
+  font-size: 11px;
+}
+.sup-chat.compact .sc-empty {
+  flex: 1;
+  padding: 0;
+  align-self: center;
+}
+.sup-chat.compact .sc-list {
+  flex-direction: row;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 8px;
+  padding-right: 0;
+  padding-bottom: 2px;
+}
+.sup-chat.compact .sc-msg {
+  flex: 0 0 210px;
+  width: 210px;
+  max-width: 210px;
+  align-self: stretch;
+  overflow-y: auto;
+  box-sizing: border-box;
 }
 </style>

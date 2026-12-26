@@ -4,6 +4,7 @@ import { useApiStore } from '@/stores/api/api.js'
 import { api } from '@/utils/dataClient.js'
 
 const store = useApiStore()
+defineProps({ compact: { type: Boolean, default: false } })
 const items = ref([])
 const loading = ref(false)
 
@@ -48,7 +49,7 @@ function fmtTime(ts) {
 </script>
 
 <template>
-  <div class="sup-products">
+  <div class="sup-products" :class="{ compact }">
     <div class="sp-head">
       <span class="sp-title">该供应商我看过的其他商品</span>
       <span class="sp-count">{{ loading ? '加载中…' : `共 ${items.length} 个` }}</span>
@@ -171,5 +172,65 @@ function fmtTime(ts) {
   flex-shrink: 0;
   font-size: 15px;
   color: #c0c4cc;
+}
+
+/* 小屏顶部横向嵌入：标题在左、商品卡片横向滚动，不纵向滚动 */
+.sup-products.compact {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  height: 100%;
+  overflow: hidden;
+}
+.sup-products.compact .sp-head {
+  flex: 0 0 92px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  padding: 0;
+  border-right: 1px solid #f0f0f0;
+}
+.sup-products.compact .sp-title {
+  font-size: 11px;
+  line-height: 1.4;
+}
+.sup-products.compact .sp-count {
+  font-size: 10px;
+}
+.sup-products.compact .sp-empty {
+  flex: 1;
+  padding: 0;
+  align-self: center;
+}
+.sup-products.compact .sp-list {
+  flex-direction: row;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+.sup-products.compact .sp-item {
+  flex: 0 0 210px;
+  width: 210px;
+  height: 78px;
+  align-items: center;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.sup-products.compact .sp-thumb {
+  width: 42px;
+  height: 42px;
+}
+.sup-products.compact .sp-name {
+  font-size: 11px;
+}
+.sup-products.compact .sp-meta {
+  gap: 4px;
+  font-size: 10px;
 }
 </style>

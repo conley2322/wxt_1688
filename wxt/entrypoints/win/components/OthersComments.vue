@@ -7,6 +7,7 @@ import { api } from '@/utils/dataClient.js'
 const props = defineProps({
   kind: { type: String, required: true }, // 'product' | 'supplier'
   target: { type: [String, Number], required: true },
+  compact: { type: Boolean, default: false }, // 小屏顶部横向嵌入：横向卡片排列
 })
 
 const list = ref([])
@@ -36,7 +37,7 @@ function fmtTime(iso) {
 </script>
 
 <template>
-  <div class="others-comments">
+  <div class="others-comments" :class="{ compact }">
     <div v-if="list.length" class="oc-title">团队成员笔记 · {{ list.length }}</div>
     <div v-if="!list.length && loaded" class="oc-empty">暂无团队成员笔记</div>
 
@@ -118,5 +119,47 @@ function fmtTime(iso) {
 }
 .oc-text :deep(img) {
   max-width: 100%;
+}
+
+/* 小屏顶部横向嵌入：他人笔记改为横向卡片，不纵向滚动 */
+.others-comments.compact {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.others-comments.compact .oc-title {
+  flex-shrink: 0;
+  align-self: center;
+  margin: 0;
+  writing-mode: vertical-rl;
+  letter-spacing: 1px;
+  font-size: 11px;
+}
+.others-comments.compact .oc-empty {
+  align-self: center;
+  padding: 0;
+  white-space: nowrap;
+}
+.others-comments.compact .oc-item {
+  flex: 0 0 210px;
+  width: 210px;
+  border-top: none;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.others-comments.compact .oc-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+.others-comments.compact .oc-text {
+  font-size: 12px;
+  line-height: 1.45;
 }
 </style>

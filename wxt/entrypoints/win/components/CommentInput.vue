@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootEl" class="rich-editor-wrap" :class="{ fullscreen: isFullscreen }">
+  <div ref="rootEl" class="rich-editor-wrap" :class="{ fullscreen: isFullscreen, compact }">
     <div class="editor-header">
       <div v-if="showToolbar" id="_toolbar_normal" class="toolbar-container" :style="{ display: isFullscreen ? 'none' : '' }"></div>
       <div v-if="showToolbar" id="_toolbar_full" class="toolbar-container" :style="{ display: isFullscreen ? '' : 'none' }"></div>
@@ -16,7 +16,7 @@
         </svg>
         <span>保存</span>
       </button>
-      <button v-if="canFullscreen && !hideFullscreen" class="action-btn fullscreen-btn" @click="toggleFullscreen" :title="isFullscreen ? '退出全屏' : '全屏编辑'">
+      <button v-if="canFullscreen && !hideFullscreen && !compact" class="action-btn fullscreen-btn" @click="toggleFullscreen" :title="isFullscreen ? '退出全屏' : '全屏编辑'">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <template v-if="!isFullscreen">
             <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
@@ -47,6 +47,7 @@ const props = defineProps({
   memberId: { type: String, default: '' }, // 供应商 memberId，与名字共同作为备注的稳定键
   repOfferId: { type: String, default: '' }, // 找工厂卡的代表商品 offerId（后端反查公司名当别名）
   hideFullscreen: { type: Boolean, default: false }, // 宿主自管全屏（找工厂卡全屏覆盖层内嵌时隐藏自带全屏按钮）
+  compact: { type: Boolean, default: false }, // 小屏顶部横向嵌入：压缩工具栏与编辑区高度
 })
 
 // 保存成功后抛给宿主（找工厂卡用它刷新统计）；win 页面不监听也不受影响
@@ -342,4 +343,21 @@ function toggleFullscreen() {
 :deep(.w-e-bar) { padding: 2px 4px; }
 :deep(.w-e-text-placeholder) { top: 10px; left: 12px; font-size: 13px; color: #ccc; }
 :deep(.w-e-modal) { z-index: 2147483648; }
+
+/* 小屏顶部横向嵌入：压缩编辑器，适配 160px 高面板 */
+.rich-editor-wrap.compact { height: 100%; }
+.rich-editor-wrap.compact .editor-header { padding: 2px 8px; gap: 4px; }
+.rich-editor-wrap.compact .save-btn { height: 22px; padding: 0 6px; }
+.rich-editor-wrap.compact .editor-container { min-height: 0; overflow-y: auto; }
+.rich-editor-wrap.compact :deep(.w-e-bar) { padding: 0 2px; }
+.rich-editor-wrap.compact :deep(.w-e-bar-item button) { width: 24px; height: 24px; }
+.rich-editor-wrap.compact :deep(.w-e-bar-item button svg) { width: 13px; height: 13px; }
+.rich-editor-wrap.compact :deep(.w-e-text-container) { min-height: 0 !important; }
+.rich-editor-wrap.compact :deep(.w-e-text-container [data-slate-editor]) {
+  min-height: 46px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.rich-editor-wrap.compact :deep(.w-e-text-placeholder) { top: 4px; left: 8px; font-size: 12px; }
 </style>
