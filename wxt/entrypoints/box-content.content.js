@@ -10,6 +10,7 @@ import { setupIm } from '../entrypoints/im/inject.js'
 import FactoryNoteCard from '../entrypoints/box/components/FactoryNoteCard.vue'
 import { DEFAULT_ADAPT_RULES, loadAdaptRules } from '../utils/adaptRules.js'
 import { isPageBlocked } from '../utils/blockedUrls.js'
+import { cleanAddress } from '../utils/address.js'
 
 // ── 页面适配规则（默认内置，可由设置页热更新；每轮 renderAll 从 storage 重读）──
 const listRules = JSON.parse(JSON.stringify(DEFAULT_ADAPT_RULES))
@@ -72,7 +73,7 @@ function extractPageAddress() {
     if (!line || line.length > 120 || skip.test(line)) continue
     const m = line.match(/(?:公司地址|工厂地址|经营地址|详细地址|地址)\s*[：:]\s*(.{4,80})/)
     if (!m) continue
-    const addr = m[1].trim().replace(/^中国\s*/, '')
+    const addr = cleanAddress(m[1].trim().replace(/^中国\s*/, ''))
     if (addr.length >= 4) return addr
   }
   return ''
@@ -82,6 +83,17 @@ function extractPageAddress() {
 // 同一供应商+地址只发一次，扫描节流避免 MutationObserver 高频触发时反复遍历页面文本
 let lastShopAddrKey = ''
 let lastShopAddrCheck = 0
+let shopMemberId = ''
+// 店铺页页面脚本里带 memberId（b2b-xxx），用于按 memberId 对齐已有供应商（页面头部名可能少了「(个体工商户)」）
+function extractShopMemberId() {
+  if (shopMemberId) return shopMemberId
+  try {
+    const html = document.documentElement.innerHTML
+    const m = html.match(/"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i) || html.match(/MemberId=(b2b-[a-z0-9]+)/i)
+    if (m) shopMemberId = m[1]
+  } catch {}
+  return shopMemberId
+}
 async function syncShopAddress(pageSupplier) {
   if (!pageSupplier) return
   const now = Date.now()
@@ -93,8 +105,9 @@ async function syncShopAddress(pageSupplier) {
   if (key === lastShopAddrKey) return
   lastShopAddrKey = key
   try {
-    await dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, address: addr })
-    console.log(`[box:shop] 已保存店铺地址：${pageSupplier} → ${addr}`)
+    const memberId = extractShopMemberId()
+    await dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, memberId, address: addr })
+    console.log('[box:shop] 已保存店铺地址：' + pageSupplier + ' → ' + addr + (memberId ? ' (' + memberId + ')' : ''))
   } catch (e) {
     console.warn('[box:shop] 保存店铺地址失败:', e)
   }

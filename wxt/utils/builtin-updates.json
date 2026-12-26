@@ -1,5 +1,14 @@
 [
   {
+    "id": "builtin-1.2.21",
+    "version": "1.2.21",
+    "title": "店铺主页地址按 memberId/名称归一匹配已有供应商，修复地址未写入",
+    "status": "published",
+    "created_at": "2026-12-26T07:55:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【修复】店铺主页地址采集时同时读取页面 memberId，按 memberId / 去掉「(个体工商户)」后的归一名称匹配已有供应商，避免头部简称另建供应商导致原供应商仍无地址</li><li>【修复】店铺页地址清洗页脚杂乱文本后再保存</li></ul>"
+  },
+  {
     "id": "builtin-1.2.20",
     "version": "1.2.20",
     "title": "清洗旺旺档案采集地址中的页脚杂乱文本",

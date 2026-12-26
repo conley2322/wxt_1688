@@ -64,6 +64,28 @@ async function supplierNameByOffer(offerId) {
   return (p && p.supplier_name) || ''
 }
 
+// 供应商名称归一：去掉「(个体工商户)」后缀与空白，用于店铺页头部名 ↔ 档案/详情页全称对齐
+function normalizeSupplierName(s) {
+  return String(s || '').replace(/[（(]\s*个体工商户\s*[）)]/g, '').replace(/\s+/g, '').trim()
+}
+
+// 地址写入时定位已有供应商：精确名 → memberId → 归一化名称/loginId 别名（避免店铺页头部简称另建一条）
+async function findSupplierForAddress(name, memberId) {
+  const exact = await db.get('suppliers', name)
+  if (exact) return exact
+  if (memberId) {
+    const list = await db.all('suppliers')
+    const byMid = list.find(s => s.memberId && s.memberId === memberId)
+    if (byMid) return byMid
+  }
+  const key = normalizeSupplierName(name)
+  if (!key) return null
+  const list = await db.all('suppliers')
+  return list.find(s => normalizeSupplierName(s.name) === key)
+    || list.find(s => (s.loginIds || []).some(x => normalizeSupplierName(x) === key))
+    || null
+}
+
 async function upsertProduct(offer_id, title, main_img_url, supplier_name) {
   let p = await db.get('products', offer_id)
   if (!p) {
@@ -436,16 +458,18 @@ async function route(path, method, body, query) {
     // address=详细地址（店铺页/工厂页/旺旺档案），brief_address=简略地址（详情页所在地区）
     const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
-    const exist = await db.get('suppliers', name)
+    const memberId = String(body.memberId || '').trim()
+    const exist = await findSupplierForAddress(name, memberId)
     if (!exist) {
-      await db.put('suppliers', { name, address: addr, brief_address: brief, memberId: body.memberId || '', created_at: Date.now() })
+      await db.put('suppliers', { name, address: addr, brief_address: brief, memberId, created_at: Date.now() })
     } else {
       let changed = false
       if (addr && exist.address !== addr) { exist.address = addr; changed = true }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
+      if (memberId && !exist.memberId) { exist.memberId = memberId; changed = true }
       if (changed) await db.put('suppliers', exist)
     }
-    return ok({ name })
+    return ok({ name: exist ? exist.name : name })
   }
 
   // ── 卡片批量信息（box）──
