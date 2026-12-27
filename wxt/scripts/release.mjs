@@ -3,9 +3,10 @@
 //   npm run release            自动 +1 patch 版本（1.2.37 → 1.2.38）
 //   npm run release -- 1.3.0   指定版本号
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { RELEASE_ID } from './chromium-release.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url))) // wxt/
 const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'inherit' })
@@ -53,12 +54,27 @@ git('tag', tag)
 git('push')
 git('push', 'origin', tag)
 
-// 同步更新日志到自建服务器（失败不阻塞发版）
+// 构建打包并同步到自建服务器：安装包 zip + update.xml + 更新日志（失败不阻塞发版）
 try {
-  execFileSync('scp', ['utils/builtin-updates.json', 'newlog-ai:/www/alocs-server/data/builtin-updates.json'], { cwd: root, stdio: 'pipe' })
-  console.log('更新日志已同步到服务器')
+  const outDir = join(root, '.output', 'chrome-mv3')
+  execFileSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit' })
+  const zipPath = join(root, '.output', `alocs-1688-standalone-${version}-chrome.zip`)
+  rmSync(zipPath, { force: true })
+  execFileSync('zip', ['-qr', zipPath, '.'], { cwd: outDir })
+  const xmlPath = join(root, '.output', 'update.xml')
+  writeFileSync(xmlPath, `<?xml version='1.0' encoding='UTF-8'?>
+<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+  <app appid='${RELEASE_ID}'>
+    <updatecheck codebase='http://43.142.148.77:8789/updates/alocs-1688.crx' version='${version}' />
+  </app>
+</gupdate>
+`)
+  execFileSync('ssh', ['newlog-ai', 'mkdir -p /www/alocs-server/data/release'], { stdio: 'pipe' })
+  execFileSync('scp', [zipPath, xmlPath, 'newlog-ai:/www/alocs-server/data/release/'], { stdio: 'pipe' })
+  execFileSync('scp', [join(root, 'utils/builtin-updates.json'), 'newlog-ai:/www/alocs-server/data/builtin-updates.json'], { stdio: 'pipe' })
+  console.log('安装包、更新清单、更新日志已同步到服务器')
 } catch (e) {
-  console.warn('更新日志同步到服务器失败（不影响发版）:', e.message)
+  console.warn('同步到服务器失败（不影响 GitHub 发版）:', e.message)
 }
 
 console.log(`\n已推送 ${tag}，GitHub Actions 正在打包签名并发布 Release。`)

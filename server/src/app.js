@@ -18,6 +18,9 @@ app.use(compression()) // JSON 压缩，明显降低同步流量
 app.use(express.json({ limit: '20mb' })) // 批量同步可能携带较多流水
 app.use(dbMiddleware)
 
+// 扩展更新源：update.xml 与安装包 zip（发版脚本自动同步到 data/release）
+app.use('/updates', express.static(join(process.cwd(), 'data', 'release')))
+
 // 服务器端极简管理页：仅用于首次设置管理员
 app.get('/admin', (_req, res) => res.sendFile(join(__dirname, '../public/admin.html')))
 

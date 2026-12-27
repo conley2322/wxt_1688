@@ -390,6 +390,35 @@ const syncText = computed(() => syncState.value.last_pull_at
 const adminUsers = ref([])
 const adminStats = ref(null)
 const adminSettings = ref({ amap_key: '', geo_auto_share: true, gallery_url: '', gallery_token: '' })
+// 单机模式本机图库配置（粘贴图片上传用；已登录服务器时走管理员配置的服务端代理）
+const localGalleryUrl = ref('')
+const localGalleryToken = ref('')
+const localGalleryConfigured = ref(false)
+async function loadLocalGallery() {
+  const { galleryConfig } = await browser.storage.local.get('galleryConfig')
+  localGalleryUrl.value = galleryConfig?.base_url || ''
+  localGalleryConfigured.value = !!galleryConfig?.token
+  localGalleryToken.value = ''
+}
+async function saveLocalGallery() {
+  const base = localGalleryUrl.value.trim()
+  const token = localGalleryToken.value.trim()
+  if (!base) { ElMessage.warning('请填写图库地址'); return }
+  const prev = (await browser.storage.local.get('galleryConfig')).galleryConfig || {}
+  const next = { base_url: base, token: token || prev.token || '' }
+  if (!next.token) { ElMessage.warning('请填写图库 Token'); return }
+  await browser.storage.local.set({ galleryConfig: next })
+  localGalleryToken.value = ''
+  localGalleryConfigured.value = true
+  ElMessage.success('本机图库已保存')
+}
+async function clearLocalGallery() {
+  await browser.storage.local.remove('galleryConfig')
+  localGalleryUrl.value = ''
+  localGalleryToken.value = ''
+  localGalleryConfigured.value = false
+  ElMessage.success('已清空本机图库配置')
+}
 const adminAmapHint = ref('')
 const adminGalleryTokenConfigured = ref(false)
 const adminLoading = ref(false)
@@ -620,6 +649,7 @@ onMounted(async () => {
     phrases.value = [...DEFAULT_PHRASES]
   }
   loadStorage()
+  await loadLocalGallery()
   await refreshRemote()
   await refreshAdaptRules()
   await refreshBlockedUrls()
@@ -941,6 +971,30 @@ async function autoSave() {
       </el-form>
     </el-card>
 
+    <!-- 未登录（单机模式）：本机图库配置，粘贴图片直接上传到图床 -->
+    <el-card v-if="!user" style="margin-bottom:16px">
+      <template #header>本机图库（单机模式粘贴图片上传）</template>
+      <el-form label-width="100px">
+        <el-form-item label="图库地址">
+          <el-input v-model="localGalleryUrl" placeholder="图床 Base URL，如 http://43.142.148.77:443" style="width:360px" />
+        </el-form-item>
+        <el-form-item label="图库 Token">
+          <el-input
+            v-model="localGalleryToken"
+            type="password"
+            show-password
+            :placeholder="localGalleryConfigured ? '已配置，留空则不修改' : '图床访问令牌（Bearer Token）'"
+            style="width:320px"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="saveLocalGallery">保存本机图库</el-button>
+          <el-button v-if="localGalleryConfigured" plain @click="clearLocalGallery">清空</el-button>
+          <span class="switch-desc" style="margin-left:12px">仅保存在本机浏览器；登录服务器后统一使用管理员配置的图库</span>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- 已登录：账号信息 + 同步设置 + 开关矩阵 -->
     <el-card v-if="user" style="margin-bottom:16px">
       <template #header>多人共享 · 账号与同步</template>
@@ -1079,14 +1133,15 @@ async function autoSave() {
           </span>
         </el-form-item>
         <el-form-item label="图库地址">
-          <el-input v-model="adminSettings.gallery_url" placeholder="粘贴图片上传的图库接口地址" style="width:420px" />
+          <el-input v-model="adminSettings.gallery_url" placeholder="图床 Base URL，如 http://43.142.148.77:443" style="width:420px" />
+          <div class="switch-desc">内嵌轻羽图床（Feather-ImgBed）：备注图片上传由服务器代理，Token 不下发客户端</div>
         </el-form-item>
         <el-form-item label="图库 Token">
           <el-input
             v-model="adminSettings.gallery_token"
             type="password"
             show-password
-            :placeholder="adminGalleryTokenConfigured ? '留空则不修改' : '图库访问令牌（可选）'"
+            :placeholder="adminGalleryTokenConfigured ? '留空则不修改' : '图床访问令牌（Bearer Token）'"
             style="width:320px"
           />
         </el-form-item>

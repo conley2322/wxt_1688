@@ -49,18 +49,17 @@ export async function fetchBuiltinUpdates(url = DEFAULT_BUILTIN_UPDATES_URL) {
   return fetchUpdatesJson(url)
 }
 
-// 优先自建服务器（自动返回最新），失败退回 GitHub JSON
+// 自建服务器与 GitHub 同时请求，谁快用谁（都失败才报错）
 async function fetchUpdatesFromSource() {
   let base = DEFAULT_UPDATES_SERVER
   try {
     const stored = await browser.storage.local.get('serverAddress')
     if (stored.serverAddress) base = String(stored.serverAddress).replace(/\/+$/, '')
   } catch {}
-  try {
-    return await fetchUpdatesJson(`${base}/api/v1/updates/builtin`)
-  } catch (e) {
-    return fetchUpdatesJson(DEFAULT_BUILTIN_UPDATES_URL)
-  }
+  return Promise.any([
+    fetchUpdatesJson(`${base}/api/v1/updates/builtin`),
+    fetchUpdatesJson(DEFAULT_BUILTIN_UPDATES_URL),
+  ])
 }
 
 // 当前生效的内置公告：优先用远程缓存，没有则内置默认

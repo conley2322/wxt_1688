@@ -35,6 +35,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { createEditor } from '@wangeditor/editor'
 import '@wangeditor/editor/dist/css/style.css'
+import { ElMessage } from 'element-plus'
 import { api } from '@/utils/dataClient.js'
 
 const props = defineProps({
@@ -117,12 +118,83 @@ function setStatus(s) {
   statusText.value = ''
 }
 
-// 图片插入：粘贴/拖拽图片时由 wangEditor 调用。
-// 当前图片以 base64 存入本地备注；后续接入图库后，把这里改为上传返回的图片 URL 再 insertFn(url, name) 即可
+// ── 图片插入：粘贴/拖拽图片时由 wangEditor 调用 ──
+// 按图床文档：≤5MB 且格式合法原样上传；>5MB 或格式不支持时保持原尺寸只降 JPEG 质量（95→70），不裁切不缩放
+const GALLERY_MAX_BYTES = 5 * 1024 * 1024
+const GALLERY_OK_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+let imageUploading = false
+
+function loadImageElement(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img) }
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片无法解析（格式不支持或文件损坏）')) }
+    img.src = url
+  })
+}
+
+async function prepareGalleryImage(file) {
+  if (file.size <= GALLERY_MAX_BYTES && GALLERY_OK_TYPES.has(file.type)) {
+    return { blob: file, filename: file.name || 'image.jpg', mime: file.type }
+  }
+  if (file.type === 'image/gif') throw new Error('GIF 超过 5MB，图床不支持压缩上传')
+  const img = await loadImageElement(file)
+  const w = img.naturalWidth || img.width
+  const h = img.naturalHeight || img.height
+  if (!w || !h) throw new Error('图片尺寸无效')
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, w, h)
+  ctx.drawImage(img, 0, 0, w, h)
+  const base = String(file.name || 'image').replace(/\.[^.]+$/, '')
+  for (const q of [0.95, 0.92, 0.9, 0.88, 0.85, 0.82, 0.8, 0.78, 0.75, 0.72, 0.7]) {
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', q))
+    if (blob && blob.size <= GALLERY_MAX_BYTES) {
+      return { blob, filename: `${base}.jpg`, mime: 'image/jpeg' }
+    }
+  }
+  throw new Error('质量降到 70 仍超过 5MB，无法上传（不缩小原尺寸）')
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = e => resolve(e.target.result)
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 async function insertImageFile(file, insertFn) {
-  const reader = new FileReader()
-  reader.onload = (e) => insertFn(e.target.result, file.name)
-  reader.readAsDataURL(file)
+  if (imageUploading) {
+    ElMessage.warning('图片正在上传，请稍候')
+    return
+  }
+  imageUploading = true
+  setStatus('')
+  statusText.value = '图片上传中…'
+  try {
+    const prepared = await prepareGalleryImage(file)
+    const dataUrl = await blobToDataUrl(prepared.blob)
+    const res = await api('/api/v1/gallery/upload', 'POST', {
+      filename: prepared.filename,
+      mime: prepared.mime,
+      data_url: dataUrl,
+    })
+    if (res?.code !== 200 || !res?.data?.url) throw new Error(res?.message || '上传失败')
+    insertFn(res.data.url, file.name || '')
+    statusText.value = '图片已上传'
+    setTimeout(() => { if (statusText.value === '图片已上传') statusText.value = '' }, 1500)
+  } catch (e) {
+    setStatus('')
+    ElMessage.error('图片上传失败：' + (e?.message || e))
+  } finally {
+    imageUploading = false
+  }
 }
 
 async function doSave() {

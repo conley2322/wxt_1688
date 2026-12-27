@@ -10,6 +10,7 @@ import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUp
 import { cleanAddress, cleanArchiveInfo } from './address.js'
 import { addCommentTombstone, getRemoteConfig, syncOnce, remoteApi, announcePageSync } from './remoteClient.js'
 import { mergeSupplierLocal } from './supplierLocalMerge.js'
+import { uploadToGalleryDirect } from './galleryUpload.js'
 
 const DAY = 86400000
 
@@ -903,6 +904,35 @@ async function route(path, method, body, query) {
     }
     await db.put('suppliers', s)
     return ok(s.geo)
+  }
+
+  // ── 图片上传（内嵌轻羽图床）：已登录走服务器代理（Token 不下发），单机读本机图库配置直传 ──
+  if (path === '/api/v1/gallery/upload' && method === 'POST') {
+    const payload = {
+      filename: String(body?.filename || ''),
+      mime: String(body?.mime || ''),
+      data_url: String(body?.data_url || ''),
+    }
+    const cfg = await getRemoteConfig()
+    if (cfg.serverAddress && cfg.sessionToken) {
+      try {
+        const data = await remoteApi('/api/v1/gallery/upload', 'POST', payload)
+        return ok(data)
+      } catch (e) {
+        return { code: e.code || 500, message: e.message || '图片上传失败' }
+      }
+    }
+    const { galleryConfig } = await browser.storage.local.get('galleryConfig')
+    try {
+      const data = await uploadToGalleryDirect({
+        baseUrl: galleryConfig?.base_url,
+        token: galleryConfig?.token,
+        ...payload,
+      })
+      return ok(data)
+    } catch (e) {
+      return { code: 400, message: e.message || '图片上传失败' }
+    }
   }
 
   // ── 卡片批量信息（box）──
