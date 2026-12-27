@@ -1,5 +1,8 @@
-// region.js — 从供应商地址文本识别所属省份（用于工厂地图）
+// region.js — 从供应商地址文本识别所属省份 / 城市（用于工厂地图）
 // 名称与 wxt/utils/china-map.json 中的省级名称保持一致
+// 城市坐标数据来自阿里 DataV.GeoAtlas 行政区划（china-cities.json）：地级市 + 县级市 + 省级中心点
+
+import cityGeo from './china-cities.json'
 
 export const PROVINCES = [
   { name: '北京市', short: ['北京'] },
@@ -147,4 +150,111 @@ export function normalizeProvince(address) {
     if (s.startsWith(city)) return CITY_TO_PROVINCE[city]
   }
   return ''
+}
+
+// 城市索引：地级市 + 县级市（如 金华市、义乌市）
+const CITY_ENTRIES = []
+for (const [name, v] of Object.entries(cityGeo.cities || {})) {
+  CITY_ENTRIES.push({ name, province: v[0], lng: v[1], lat: v[2], level: 'city', parentCity: '' })
+}
+for (const [name, v] of Object.entries(cityGeo.counties || {})) {
+  CITY_ENTRIES.push({ name, province: v[0], lng: v[2], lat: v[3], level: 'county', parentCity: v[1] })
+}
+
+// 省级中心点（仅识别到省、没有城市时兜底用）
+export const PROVINCE_CENTERS = cityGeo.provinces || {}
+
+// 「我的位置」城市下拉选项：地级市 + 县级市
+export const CITY_OPTIONS = (() => {
+  const list = []
+  const seen = new Set()
+  for (const e of CITY_ENTRIES) {
+    if (!/市$/.test(e.name)) continue
+    const key = `${e.province}|${e.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    list.push({
+      key,
+      name: e.name,
+      province: e.province,
+      parentCity: e.parentCity,
+      lng: e.lng,
+      lat: e.lat,
+      label: e.province && e.province !== e.name ? `${e.province} · ${e.name}` : e.name,
+    })
+  }
+  const order = new Map(PROVINCES.map((p, i) => [p.name, i]))
+  list.sort((a, b) => (order.get(a.province) ?? 99) - (order.get(b.province) ?? 99) || a.name.localeCompare(b.name, 'zh-CN'))
+  return list
+})()
+
+function cityRank(level) { return level === 'county' ? 2 : 1 }
+
+// 从地址里识别城市（优先更精确的县级市；同级取先出现的；再兜底「省 + 城市简称」）
+export function resolveCity(address) {
+  const s = String(address || '').trim()
+  if (!s) return null
+
+  let hit = null
+  for (const e of CITY_ENTRIES) {
+    if (!/市$/.test(e.name)) continue
+    const idx = s.indexOf(e.name)
+    if (idx < 0) continue
+    if (!hit) { hit = { ...e, idx }; continue }
+    const r = cityRank(e.level), hr = cityRank(hit.level)
+    if (r > hr || (r === hr && idx < hit.idx)) hit = { ...e, idx }
+  }
+  if (hit) {
+    return {
+      city: hit.name,
+      province: hit.province,
+      parentCity: hit.parentCity,
+      lng: hit.lng,
+      lat: hit.lat,
+      level: hit.level,
+    }
+  }
+
+  // 兜底：去掉开头的省份名/简称后，看是否以某个城市简称开头（如「浙江金华…」「义乌国际商贸城…」）
+  let rest = s
+  for (const p of PROVINCES) {
+    if (rest.startsWith(p.name)) { rest = rest.slice(p.name.length); break }
+    if (rest.startsWith(p.short[0])) { rest = rest.slice(p.short[0].length); break }
+  }
+  rest = rest.replace(/^[\s,，·、-]+/, '')
+  for (const e of CITY_ENTRIES) {
+    if (!/市$/.test(e.name)) continue
+    const short = e.name.slice(0, -1)
+    if (short.length >= 2 && rest.startsWith(short)) {
+      return {
+        city: e.name,
+        province: e.province,
+        parentCity: e.parentCity,
+        lng: e.lng,
+        lat: e.lat,
+        level: e.level,
+      }
+    }
+  }
+  return null
+}
+
+// 供应商地区解析：优先详细地址（已含工商注册地址）→ 简略地址（商品详情页所在省市）
+export function resolveRegion(address, briefAddress) {
+  const addr = String(address || '').trim()
+  const brief = String(briefAddress || '').trim()
+  const byAddr = resolveCity(addr)
+  const byBrief = resolveCity(brief)
+  const city = byAddr || byBrief
+  const province = normalizeProvince(addr) || byAddr?.province || normalizeProvince(brief) || byBrief?.province || ''
+  const source = (byAddr || normalizeProvince(addr)) ? 'detail' : ((byBrief || normalizeProvince(brief)) ? 'brief' : '')
+  return {
+    province,
+    city: city?.city || '',
+    parentCity: city?.parentCity || '',
+    lng: city?.lng ?? null,
+    lat: city?.lat ?? null,
+    level: city?.level || '',
+    source,
+  }
 }
