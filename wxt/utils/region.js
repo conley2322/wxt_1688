@@ -239,7 +239,64 @@ export function resolveCity(address) {
   return null
 }
 
+// 区县索引：[省, 所属市, 区县名, lng, lat]（直辖市为 [直辖市, 直辖市, 区名, …]）
+const DISTRICT_ENTRIES = (cityGeo.districts || []).map(([province, city, name, lng, lat]) => ({
+  province, city, name, lng, lat,
+}))
+
+function resolveDistrict(s, cityInfo) {
+  const candidates = DISTRICT_ENTRIES.filter(e => s.includes(e.name))
+  if (!candidates.length) return null
+  if (cityInfo) {
+    const sameCity = candidates.filter(e => e.province === cityInfo.province && (e.city === cityInfo.city || e.name === cityInfo.city))
+    const ordered = [
+      ...sameCity.filter(e => e.city === cityInfo.city),
+      ...sameCity.filter(e => e.name === cityInfo.city),
+    ]
+    if (ordered.length) return ordered[0]
+    if (sameCity.length) return sameCity[0]
+  }
+  const prov = normalizeProvince(s)
+  if (prov) {
+    const inProv = candidates.filter(e => e.province === prov)
+    if (inProv.length) return inProv[0]
+  }
+  if (candidates.length === 1) return candidates[0]
+  return null
+}
+
+// 详细地址解析：识别到区县（有区县坐标则用区县中心，否则退回城市中心）；无城市则返回 null
+export function resolveDetailed(address) {
+  const addr = String(address || '').trim()
+  if (!addr) return null
+  const cityInfo = resolveCity(addr)
+  const district = resolveDistrict(addr, cityInfo)
+  const province = normalizeProvince(addr) || cityInfo?.province || district?.province || ''
+  if (!cityInfo && !district) return null
+  const baseCity = cityInfo || {
+    city: district.city,
+    province: district.province,
+    parentCity: '',
+    lng: district.lng,
+    lat: district.lat,
+    level: 'city',
+  }
+  const districtName = district && district.name !== baseCity.city ? district.name : ''
+  const lng = district ? district.lng : baseCity.lng
+  const lat = district ? district.lat : baseCity.lat
+  return {
+    province,
+    city: baseCity.city,
+    parentCity: baseCity.parentCity || '',
+    district: districtName,
+    lng,
+    lat,
+    precision: districtName ? 'district' : 'city',
+  }
+}
+
 // 供应商地区解析：优先详细地址（已含工商注册地址）→ 简略地址（商品详情页所在省市）
+// detailed 仅来自详细地址（address），用于地图上的精准标注；只有详细地址的供应商才会被标注到地图
 export function resolveRegion(address, briefAddress) {
   const addr = String(address || '').trim()
   const brief = String(briefAddress || '').trim()
@@ -248,13 +305,17 @@ export function resolveRegion(address, briefAddress) {
   const city = byAddr || byBrief
   const province = normalizeProvince(addr) || byAddr?.province || normalizeProvince(brief) || byBrief?.province || ''
   const source = (byAddr || normalizeProvince(addr)) ? 'detail' : ((byBrief || normalizeProvince(brief)) ? 'brief' : '')
+  const detailed = resolveDetailed(addr)
   return {
     province,
     city: city?.city || '',
     parentCity: city?.parentCity || '',
-    lng: city?.lng ?? null,
-    lat: city?.lat ?? null,
+    lng: detailed?.lng ?? city?.lng ?? null,
+    lat: detailed?.lat ?? city?.lat ?? null,
     level: city?.level || '',
+    district: detailed?.district || '',
+    precision: detailed?.precision || '',
+    detailed,
     source,
   }
 }

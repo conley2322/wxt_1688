@@ -9,20 +9,24 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../utils/useApi.js'
 import { PROVINCE_NAMES, resolveRegion, CITY_OPTIONS } from '@/utils/region.js'
 import chinaGeo from '@/utils/china-map.json'
+import provinceMaps from '@/utils/china-province-maps.json'
 
 echarts.use([MapChart, ScatterChart, TooltipComponent, VisualMapComponent, GeoComponent, LabelLayout, CanvasRenderer])
 echarts.registerMap('china', chinaGeo)
 
 // 香港 / 澳门区域名称文字太长，地图上暂时隐藏
 const HIDDEN_LABELS = new Set(['香港特别行政区', '澳门特别行政区'])
+const MUNI_PROVINCES = new Set(['北京市', '天津市', '上海市', '重庆市'])
 const MY_LOC_KEY = 'mapMyLocation'
+const registeredProvinceMaps = new Set()
+const boundsCache = new Map()
 
 const suppliers = ref([])
 const loading = ref(false)
 const metric = ref('contacted')   // contacted | suppliers | messages
 const selectedProvince = ref('')
-const selectedCity = ref('')
-const rankMode = ref('city')      // city | province
+const selectedRegion = ref('')    // 省内地图的市/区筛选
+const drillProvince = ref('')     // 当前进入查看的省份
 const chartEl = ref(null)
 let chart = null
 
@@ -39,49 +43,38 @@ const provinceStats = computed(() => {
   const map = new Map()
   for (const s of suppliers.value) {
     if (!s.province) continue
-    const cur = map.get(s.province) || { name: s.province, suppliers: 0, contacted: 0, messages: 0 }
+    const cur = map.get(s.province) || { name: s.province, suppliers: 0, contacted: 0, messages: 0, located: 0 }
     cur.suppliers++
     if (s.chatCount > 0) {
       cur.contacted++
       cur.messages += s.chatCount
     }
+    if (s.detailed && s.detailed.lng != null) cur.located++
     map.set(s.province, cur)
   }
   return map
 })
 
-const cityStats = computed(() => {
+const drilledIsMunicipality = computed(() => MUNI_PROVINCES.has(drillProvince.value))
+
+// 省内地图按地图要素（地级市 / 直辖市的区）聚合
+const drillRegionStats = computed(() => {
   const map = new Map()
+  const prov = drillProvince.value
+  if (!prov) return map
+  const muni = MUNI_PROVINCES.has(prov)
   for (const s of suppliers.value) {
-    if (!s.city) continue
-    let cur = map.get(s.city)
-    if (!cur) {
-      cur = {
-        key: s.city,
-        name: s.city,
-        shortName: s.city.replace(/市$/, ''),
-        province: s.province,
-        parentCity: s.parentCity,
-        lng: s.lng,
-        lat: s.lat,
-        level: s.level,
-        suppliers: 0,
-        contacted: 0,
-        messages: 0,
-        scoreSum: 0,
-        scoreCount: 0,
-      }
-      map.set(s.city, cur)
-    }
+    if (s.province !== prov) continue
+    const region = muni ? (s.district || '') : (s.parentCity || s.city || '')
+    if (!region) continue
+    const cur = map.get(region) || { name: region, suppliers: 0, contacted: 0, messages: 0, located: 0 }
     cur.suppliers++
     if (s.chatCount > 0) {
       cur.contacted++
       cur.messages += s.chatCount
     }
-    if (typeof s.factoryScore === 'number') {
-      cur.scoreSum += s.factoryScore
-      cur.scoreCount++
-    }
+    if (s.detailed && s.detailed.lng != null) cur.located++
+    map.set(region, cur)
   }
   return map
 })
@@ -91,12 +84,16 @@ const provinceRows = computed(() => [...provinceStats.value.values()]
   .filter(p => p.value > 0)
   .sort((a, b) => b.value - a.value))
 
-const cityRows = computed(() => [...cityStats.value.values()]
-  .map(c => ({ ...c, value: c[metric.value] || 0 }))
-  .filter(c => c.value > 0)
+const drillRegionRows = computed(() => [...drillRegionStats.value.values()]
+  .map(r => ({ ...r, key: r.name, value: r[metric.value] || 0 }))
+  .filter(r => r.value > 0)
   .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, 'zh-CN')))
 
-const rankRows = computed(() => rankMode.value === 'city' ? cityRows.value : provinceRows.value)
+const rankRows = computed(() => drillProvince.value ? drillRegionRows.value : provinceRows.value)
+const rankTitle = computed(() => {
+  if (!drillProvince.value) return '省份排行'
+  return drilledIsMunicipality.value ? '区域排行' : '城市排行'
+})
 const maxRowValue = computed(() => rankRows.value[0]?.value || 1)
 function barPct(v) { return Math.max(3, Math.round((v / maxRowValue.value) * 100)) + '%' }
 
@@ -108,15 +105,21 @@ const totals = computed(() => {
     contacted: contacted.length,
     messages: list.reduce((n, s) => n + (s.chatCount || 0), 0),
     provinces: provinceStats.value.size,
-    cities: cityStats.value.size,
+    cities: new Set(list.filter(s => s.city).map(s => s.city)).size,
+    located: list.filter(s => s.detailed && s.detailed.lng != null).length,
     unknown: list.filter(s => !s.province).length,
   }
 })
 
+function regionOf(s) {
+  if (MUNI_PROVINCES.has(s.province)) return s.district || ''
+  return s.parentCity || s.city || ''
+}
+
 const filteredSuppliers = computed(() => {
   let list = suppliers.value
-  if (selectedCity.value) list = list.filter(s => s.city === selectedCity.value)
-  else if (selectedProvince.value === UNKNOWN) list = list.filter(s => !s.province)
+  if (selectedProvince.value === UNKNOWN) list = list.filter(s => !s.province)
+  else if (selectedRegion.value) list = list.filter(s => s.province === drillProvince.value && regionOf(s) === selectedRegion.value)
   else if (selectedProvince.value) list = list.filter(s => s.province === selectedProvince.value)
   return list.slice().sort((a, b) =>
     (b.chatCount || 0) - (a.chatCount || 0) ||
@@ -125,8 +128,8 @@ const filteredSuppliers = computed(() => {
 })
 
 const listTitle = computed(() => {
-  if (selectedCity.value) return selectedCity.value
   if (selectedProvince.value === UNKNOWN) return '未识别地区'
+  if (selectedRegion.value) return selectedRegion.value
   return selectedProvince.value || '全部地区'
 })
 
@@ -136,24 +139,62 @@ function scoreTagType(level) {
   return 'info'
 }
 
-function toggleRank(p) {
-  if (rankMode.value === 'city') {
-    if (selectedCity.value === p.name) {
-      selectedCity.value = ''
-      selectedProvince.value = ''
-    } else {
-      selectedCity.value = p.name
-      selectedProvince.value = p.province || ''
-    }
+function shortSupplierName(name) {
+  const s = String(name || '').replace(/(有限责任公司|股份有限公司|有限公司|公司|工厂|厂|商行|经营部|店)$/, '')
+  return s.length > 10 ? s.slice(0, 10) + '…' : s
+}
+
+// ── 进入 / 退出省份 ──
+function enterProvince(name) {
+  if (!hasProvinceMap(name)) {
+    selectedProvince.value = selectedProvince.value === name ? '' : name
+    selectedRegion.value = ''
+    return
+  }
+  drillProvince.value = name
+  selectedProvince.value = name
+  selectedRegion.value = ''
+}
+
+function exitProvince() {
+  drillProvince.value = ''
+  selectedProvince.value = ''
+  selectedRegion.value = ''
+}
+
+function hasProvinceMap(name) {
+  return !!(provinceMaps[name] && provinceMaps[name].features?.length)
+}
+
+function onRankClick(p) {
+  if (drillProvince.value) {
+    selectedRegion.value = selectedRegion.value === p.name ? '' : p.name
   } else {
-    selectedCity.value = ''
-    selectedProvince.value = selectedProvince.value === p.name ? '' : p.name
+    enterProvince(p.name)
+  }
+}
+
+function toggleUnknown() {
+  if (selectedProvince.value === UNKNOWN) {
+    selectedProvince.value = ''
+  } else {
+    drillProvince.value = ''
+    selectedRegion.value = ''
+    selectedProvince.value = UNKNOWN
   }
 }
 
 function clearSelection() {
-  selectedCity.value = ''
+  if (drillProvince.value && selectedRegion.value) {
+    selectedRegion.value = ''
+    return
+  }
+  if (drillProvince.value) {
+    exitProvince()
+    return
+  }
   selectedProvince.value = ''
+  selectedRegion.value = ''
 }
 
 function esc(s) {
@@ -188,10 +229,10 @@ async function load() {
         province: region.province,
         city: region.city,
         parentCity: region.parentCity,
-        lng: region.lng,
-        lat: region.lat,
-        level: region.level,
+        district: region.district,
+        detailed: region.detailed,
         source: region.source,
+        hasBizAddress: !!String(g.archive?.business_info?.['注册地址'] || '').trim(),
         productCount: g.product_count || 0,
         chatCount: chat?.count || 0,
         chatBytes: chat?.bytes || 0,
@@ -213,10 +254,10 @@ async function load() {
         province: '',
         city: '',
         parentCity: '',
-        lng: null,
-        lat: null,
-        level: '',
+        district: '',
+        detailed: null,
         source: '',
+        hasBizAddress: false,
         productCount: 0,
         chatCount: c.count || 0,
         chatBytes: c.bytes || 0,
@@ -227,11 +268,13 @@ async function load() {
       })
     }
     suppliers.value = list
-    if (selectedCity.value && !cityStats.value.has(selectedCity.value)) {
-      selectedCity.value = ''
+    if (selectedRegion.value) {
+      const exists = drillRegionStats.value.has(selectedRegion.value)
+      if (!exists) selectedRegion.value = ''
     }
     if (selectedProvince.value && selectedProvince.value !== UNKNOWN && !provinceStats.value.has(selectedProvince.value)) {
       selectedProvince.value = ''
+      if (drillProvince.value) drillProvince.value = ''
     }
     await nextTick()
     renderChart()
@@ -243,78 +286,164 @@ async function load() {
   }
 }
 
+// ── 省份边界范围（用于「我的位置」判断与同区供应商散开）──
+function scanCoords(coords, acc) {
+  if (typeof coords[0] === 'number') {
+    const [lng, lat] = coords
+    if (lng < acc.minLng) acc.minLng = lng
+    if (lng > acc.maxLng) acc.maxLng = lng
+    if (lat < acc.minLat) acc.minLat = lat
+    if (lat > acc.maxLat) acc.maxLat = lat
+    return
+  }
+  for (const c of coords) scanCoords(c, acc)
+}
+
+function provinceBounds(name) {
+  if (boundsCache.has(name)) return boundsCache.get(name)
+  const acc = { minLng: Infinity, maxLng: -Infinity, minLat: Infinity, maxLat: -Infinity }
+  for (const f of (provinceMaps[name]?.features || [])) {
+    if (f.geometry?.coordinates) scanCoords(f.geometry.coordinates, acc)
+  }
+  if (!Number.isFinite(acc.minLng)) {
+    const b = { minLng: 73, maxLng: 135, minLat: 3, maxLat: 54 }
+    boundsCache.set(name, b)
+    return b
+  }
+  boundsCache.set(name, acc)
+  return acc
+}
+
+function buildSupplierMarkers(prov) {
+  const detailed = suppliers.value.filter(s => s.province === prov && s.detailed && s.detailed.lng != null)
+  if (!detailed.length) return []
+  const bounds = provinceBounds(prov)
+  const span = Math.max(bounds.maxLng - bounds.minLng, bounds.maxLat - bounds.minLat, 0.5)
+  const step = Math.max(0.012, span / 52)
+  const groups = new Map()
+  for (const s of detailed) {
+    const key = `${s.detailed.lng.toFixed(3)},${s.detailed.lat.toFixed(3)}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(s)
+  }
+  const markers = []
+  for (const arr of groups.values()) {
+    arr.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    arr.forEach((s, i) => {
+      let lng = s.detailed.lng
+      let lat = s.detailed.lat
+      if (arr.length > 1 && i > 0) {
+        const angle = i * 2.399963
+        const r = step * Math.sqrt(i)
+        lng += Math.cos(angle) * r
+        lat += Math.sin(angle) * r
+      }
+      markers.push({
+        name: s.name,
+        value: [lng, lat],
+        shortLabel: shortSupplierName(s.name),
+        region: regionOf(s),
+        supplier: s,
+      })
+    })
+  }
+  return markers
+}
+
 function renderChart() {
   if (!chartEl.value) return
   if (!chart) {
     chart = echarts.init(chartEl.value)
     chart.on('click', onChartClick)
   }
-  const stats = provinceStats.value
-  const cStats = cityStats.value
-  const values = [...stats.values()].map(p => p[metric.value] || 0)
-  const maxVal = Math.max(1, ...values)
-  const data = PROVINCE_NAMES.map(name => ({
-    name,
-    value: stats.get(name)?.[metric.value] || 0,
-  }))
-  // 南海诸岛（地图要素）保持 0 值
-  data.push({ name: '南海诸岛', value: 0 })
+  const prov = drillProvince.value
+  const drilled = !!prov && hasProvinceMap(prov)
+  let mapName = 'china'
+  let regionStats = provinceStats.value
 
-  const cityPoints = [...cStats.values()].map(c => ({
-    name: c.name,
-    value: [c.lng, c.lat, c[metric.value] || 0],
-    cityKey: c.key,
-    shortName: c.shortName,
-    province: c.province,
-    suppliers: c.suppliers,
-    contacted: c.contacted,
-    messages: c.messages,
-    avgScore: c.scoreCount ? Math.round(c.scoreSum / c.scoreCount) : null,
-  }))
-  const maxCityVal = Math.max(1, ...cityPoints.map(p => p.value[2]))
+  if (drilled) {
+    mapName = `province-${prov}`
+    if (!registeredProvinceMaps.has(mapName)) {
+      echarts.registerMap(mapName, provinceMaps[prov])
+      registeredProvinceMaps.add(mapName)
+    }
+    regionStats = drillRegionStats.value
+  }
+
+  const values = [...regionStats.values()].map(r => r[metric.value] || 0)
+  const maxVal = Math.max(1, ...values)
+
+  let data
+  if (drilled) {
+    data = provinceMaps[prov].features.map(f => {
+      const name = f.properties?.name || ''
+      return { name, value: regionStats.get(name)?.[metric.value] || 0 }
+    })
+  } else {
+    data = PROVINCE_NAMES.map(name => ({
+      name,
+      value: regionStats.get(name)?.[metric.value] || 0,
+    }))
+    // 南海诸岛（地图要素）保持 0 值
+    data.push({ name: '南海诸岛', value: 0 })
+  }
 
   const series = [
     {
       name: metricLabel.value,
       type: 'map',
-      map: 'china',
+      map: mapName,
       geoIndex: 0,
       selectedMode: false,
       data,
     },
-    {
-      name: '城市分布',
-      type: 'scatter',
-      coordinateSystem: 'geo',
-      geoIndex: 0,
-      z: 5,
-      symbolSize: (val) => 6 + Math.sqrt(Math.max(0, val[2] || 0) / maxCityVal) * 18,
-      data: cityPoints,
-      itemStyle: {
-        color: '#c9873c',
-        opacity: 0.85,
-        borderColor: '#fff',
-        borderWidth: 1.2,
-      },
-      label: {
-        show: true,
-        position: 'right',
-        formatter: (p) => `${p.data.shortName}${p.data.value[2] ? ' ' + p.data.value[2] : ''}`,
-        fontSize: 10,
-        color: '#6b4b22',
-        backgroundColor: 'rgba(255,255,255,0.78)',
-        padding: [1, 3],
-        borderRadius: 3,
-      },
-      labelLayout: { moveOverlap: 'shiftY' },
-      emphasis: {
-        scale: 1.4,
-        label: { show: true, fontWeight: 600 },
-      },
-    },
   ]
 
-  if (myLoc.value) {
+  // 省内视图：仅标注有详细地址（工商注册地址 / 店铺详细地址）的供应商，同一区域自动散开
+  if (drilled) {
+    const markers = buildSupplierMarkers(prov)
+    if (markers.length) {
+      series.push({
+        name: '供应商位置',
+        type: 'scatter',
+        coordinateSystem: 'geo',
+        geoIndex: 0,
+        z: 6,
+        symbolSize: 9,
+        data: markers.map(m => ({
+          ...m,
+          itemStyle: { color: m.supplier.chatCount > 0 ? '#c9873c' : '#8e9aaf' },
+        })),
+        itemStyle: { borderColor: '#fff', borderWidth: 1.5 },
+        label: {
+          show: true,
+          position: 'right',
+          formatter: (p) => p.data.shortLabel,
+          fontSize: 10,
+          color: '#5b4a35',
+          backgroundColor: 'rgba(255,255,255,0.82)',
+          padding: [1, 3],
+          borderRadius: 3,
+        },
+        labelLayout: { moveOverlap: 'shiftY' },
+        emphasis: {
+          scale: 1.5,
+          label: { show: true, fontWeight: 600 },
+        },
+      })
+    }
+  }
+
+  // 我的位置
+  let showMyLoc = !!myLoc.value
+  if (showMyLoc && drilled) {
+    const b = provinceBounds(prov)
+    const loc = myLoc.value
+    if (loc.lng < b.minLng - 0.2 || loc.lng > b.maxLng + 0.2 || loc.lat < b.minLat - 0.2 || loc.lat > b.maxLat + 0.2) {
+      showMyLoc = false
+    }
+  }
+  if (showMyLoc) {
     series.push({
       name: '我的位置',
       type: 'scatter',
@@ -339,6 +468,10 @@ function renderChart() {
     })
   }
 
+  const geoLayout = drilled
+    ? { zoom: 1.05 }
+    : { zoom: 1.18, center: [104.5, 36.5] }
+
   chart.setOption({
     tooltip: {
       trigger: 'item',
@@ -348,43 +481,45 @@ function renderChart() {
       borderWidth: 1,
       padding: [8, 10],
       textStyle: { color: '#303133', fontSize: 12 },
-      extraCssText: 'max-width: 320px; white-space: normal;',
+      extraCssText: 'max-width: 330px; white-space: normal;',
       formatter: (p) => {
         if (p.seriesName === '我的位置') {
           const loc = myLoc.value
           if (!loc) return ''
           return `<b>${esc(loc.name)}</b><br/><span style="color:#909399">我的位置 · ${loc.lng.toFixed(3)}, ${loc.lat.toFixed(3)}</span>`
         }
-        if (p.seriesType === 'scatter') {
-          const d = p.data || {}
-          const lines = [
-            `<b>${esc(d.name)}</b>${d.province && d.province !== d.name ? `<span style="color:#909399"> · ${esc(d.province)}</span>` : ''}`,
-            `供应商 ${d.suppliers} 家 · 已沟通 ${d.contacted} 家`,
-            `聊天 ${d.messages} 条`,
-          ]
-          if (d.avgScore != null) lines.push(`工厂评分均值 ${d.avgScore} 分`)
-          const all = suppliers.value.filter(s => s.city === d.cityKey)
-          const top = all.slice()
-            .sort((a, b) => (b.factoryScore ?? -1) - (a.factoryScore ?? -1))
-            .slice(0, 5)
-          if (top.length) {
-            lines.push('<span style="color:#909399">供应商：</span>')
-            for (const s of top) {
-              const score = s.factoryScore != null
-                ? `（${s.factoryScore}分${s.factoryLevel ? '·' + s.factoryLevel : ''}）`
-                : '（未评分）'
-              lines.push(`· ${esc(s.name)}${score}`)
-            }
-            if (all.length > top.length) lines.push(`… 共 ${all.length} 家，点击查看全部`)
-          }
+        if (p.seriesName === '供应商位置') {
+          const s = p.data?.supplier
+          if (!s) return ''
+          const locParts = [s.province, s.city, s.district].filter((v, i, a) => v && a.indexOf(v) === i)
+          const lines = [`<b>${esc(s.name)}</b>`]
+          lines.push(`<span style="color:#909399">${esc(locParts.join(' · '))}${s.detailed?.precision === 'district' ? '（定位到区县）' : '（定位到城市）'}</span>`)
+          if (s.address) lines.push(`详细地址：${esc(s.address)}`)
+          lines.push(`地址来源：${s.hasBizAddress ? '工商注册地址' : '店铺/档案详细地址'}`)
+          const fparts = []
+          if (s.isFactory === '是') fparts.push('真实工厂')
+          else if (s.isFactory === '否') fparts.push('非工厂')
+          if (s.factoryScore != null) fparts.push(`工厂评分 ${s.factoryScore}${s.factoryLevel ? '·' + s.factoryLevel : ''}`)
+          else fparts.push('工厂未评分')
+          lines.push(fparts.join(' · '))
+          lines.push(`聊天 ${s.chatCount || 0} 条 · 商品 ${s.productCount || 0}`)
           return lines.join('<br/>')
         }
-        const st = stats.get(p.name)
-        if (!st) return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>`
-        const cityCount = [...cStats.values()].filter(c => c.province === p.name).length
+        const st = drilled ? regionStats.get(p.name) : provinceStats.value.get(p.name)
+        if (drilled) {
+          if (!st) return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>`
+          return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条<br/>有详细地址 ${st.located} 家<br/><span style="color:#909399">点击查看该区域供应商</span>`
+        }
+        if (!st) {
+          const canEnter = hasProvinceMap(p.name)
+          return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${canEnter ? '<br/><span style="color:#909399">点击进入该省</span>' : ''}`
+        }
+        const cityCount = new Set(suppliers.value.filter(s => s.province === p.name && s.city).map(s => s.city)).size
+        const canEnter = hasProvinceMap(p.name)
         return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条`
           + (cityCount ? `<br/>覆盖城市 ${cityCount} 个` : '')
-          + '<br/><span style="color:#909399">点击查看该省供应商</span>'
+          + `<br/>有详细地址 ${st.located} 家`
+          + (canEnter ? '<br/><span style="color:#909399">点击进入该省查看详细位置</span>' : '')
       },
     },
     visualMap: {
@@ -402,15 +537,14 @@ function renderChart() {
       calculable: false,
     },
     geo: {
-      map: 'china',
+      map: mapName,
       roam: true,
-      zoom: 1.18,
-      center: [104.5, 36.5],
-      scaleLimit: { min: 0.9, max: 12 },
+      scaleLimit: { min: 0.9, max: 20 },
       selectedMode: false,
+      ...geoLayout,
       label: {
         show: true,
-        fontSize: 9,
+        fontSize: drilled ? 10 : 9,
         color: '#7a6a55',
         formatter: (p) => HIDDEN_LABELS.has(p.name) ? '' : p.name,
       },
@@ -425,21 +559,16 @@ function renderChart() {
 }
 
 function onChartClick(p) {
-  const d = p?.data
   if (p?.seriesName === '我的位置') return
-  if (p?.seriesType === 'scatter' && d?.cityKey) {
-    if (selectedCity.value === d.cityKey) {
-      clearSelection()
-    } else {
-      selectedCity.value = d.cityKey
-      selectedProvince.value = d.province || ''
-    }
+  if (p?.seriesName === '供应商位置') return
+  const name = p?.name
+  if (!name) return
+  if (!drillProvince.value) {
+    if (name !== '南海诸岛' && PROVINCE_NAMES.includes(name)) enterProvince(name)
     return
   }
-  const name = p?.name
-  if (name && name !== '南海诸岛' && PROVINCE_NAMES.includes(name)) {
-    selectedCity.value = ''
-    selectedProvince.value = selectedProvince.value === name ? '' : name
+  if (provinceMaps[drillProvince.value]?.features?.some(f => f.properties?.name === name)) {
+    selectedRegion.value = selectedRegion.value === name ? '' : name
   }
 }
 
@@ -528,12 +657,9 @@ onBeforeUnmount(() => {
   chart = null
 })
 
-watch([metric, provinceStats], async () => {
+watch([metric, provinceStats, drillProvince], async () => {
   await nextTick()
   renderChart()
-})
-watch(rankMode, () => {
-  if (rankMode.value === 'province') selectedCity.value = ''
 })
 </script>
 
@@ -542,15 +668,15 @@ watch(rankMode, () => {
     <header class="mp-head">
       <div>
         <h2 class="mp-title">工厂地图</h2>
-        <p class="mp-sub">按供应商地址识别到城市（如 浙江省 · 金华市 / 义乌市），标注每个城市的位置与供应商，支持缩放；地址取自工商注册地址/店铺页「地址」/详情页所在地区，未采集到地址的归入「未识别地区」</p>
+        <p class="mp-sub">点击省份进入省内查看详细位置；地图仅标注有详细地址（工商注册地址 / 店铺详细地址）的供应商，按区县定位并自动散开，避免同一区域叠成一个点。</p>
       </div>
       <el-button type="primary" plain :loading="loading" @click="load">刷新数据</el-button>
     </header>
 
     <div class="mp-stats">
       <div class="st-card">
-        <div class="st-num">{{ totals.cities }}</div>
-        <div class="st-label">覆盖城市（{{ totals.provinces }} 省）</div>
+        <div class="st-num">{{ totals.located }}</div>
+        <div class="st-label">已定位供应商（{{ totals.cities }} 城 / {{ totals.provinces }} 省）</div>
       </div>
       <div class="st-card">
         <div class="st-num">{{ totals.suppliers }}</div>
@@ -564,7 +690,7 @@ watch(rankMode, () => {
         <div class="st-num">{{ totals.messages }}</div>
         <div class="st-label">聊天消息</div>
       </div>
-      <div class="st-card clickable" :class="{ on: selectedProvince === UNKNOWN }" @click="selectedProvince = selectedProvince === UNKNOWN ? '' : UNKNOWN; selectedCity = ''">
+      <div class="st-card clickable" :class="{ on: selectedProvince === UNKNOWN }" @click="toggleUnknown">
         <div class="st-num warn">{{ totals.unknown }}</div>
         <div class="st-label">未识别地区</div>
       </div>
@@ -573,12 +699,22 @@ watch(rankMode, () => {
     <div class="mp-body">
       <section class="mp-map-card">
         <div class="mp-toolbar">
-          <el-radio-group v-model="metric" size="small">
-            <el-radio-button value="contacted">已沟通供应商</el-radio-button>
-            <el-radio-button value="suppliers">全部供应商</el-radio-button>
-            <el-radio-button value="messages">聊天消息数</el-radio-button>
-          </el-radio-group>
-          <span class="mp-tip">滚轮缩放 · 拖拽移动 · 悬停看统计 · 点击省份/城市查看供应商</span>
+          <div class="mp-toolbar-left">
+            <el-button v-if="drillProvince" size="small" @click="exitProvince">← 返回全国</el-button>
+            <span v-if="drillProvince" class="mp-crumb">{{ drillProvince }}</span>
+            <el-radio-group v-model="metric" size="small">
+              <el-radio-button value="contacted">已沟通供应商</el-radio-button>
+              <el-radio-button value="suppliers">全部供应商</el-radio-button>
+              <el-radio-button value="messages">聊天消息数</el-radio-button>
+            </el-radio-group>
+          </div>
+          <span class="mp-legend" v-if="drillProvince">
+            <i class="dot contacted"></i>已沟通
+            <i class="dot idle"></i>未沟通
+          </span>
+          <span class="mp-tip">
+            {{ drillProvince ? '点击城市/区域筛选 · ' : '点击省份进入查看详细位置 · ' }}滚轮缩放 · 拖拽移动 · 已定位 {{ totals.located }} 家
+          </span>
         </div>
         <div ref="chartEl" class="mp-chart"></div>
       </section>
@@ -586,27 +722,23 @@ watch(rankMode, () => {
       <aside class="mp-side">
         <div class="side-card">
           <div class="side-title">
-            {{ rankMode === 'city' ? '城市排行' : '省份排行' }}
+            {{ rankTitle }}
             <span class="side-sub">{{ metricLabel }}</span>
-            <el-radio-group v-model="rankMode" size="small" class="side-switch">
-              <el-radio-button value="city">市</el-radio-button>
-              <el-radio-button value="province">省</el-radio-button>
-            </el-radio-group>
           </div>
           <div class="prov-list">
             <div
               v-for="p in rankRows"
               :key="p.key"
               class="prov-row"
-              :class="{ on: rankMode === 'city' ? selectedCity === p.name : (selectedProvince === p.name && !selectedCity) }"
-              @click="toggleRank(p)"
+              :class="{ on: drillProvince ? selectedRegion === p.name : (selectedProvince === p.name && !selectedRegion) }"
+              @click="onRankClick(p)"
             >
-              <span class="prov-name" :title="rankMode === 'city' && p.province ? `${p.province} · ${p.name}` : p.name">{{ p.name }}</span>
+              <span class="prov-name" :title="p.name">{{ p.name }}</span>
               <span class="prov-bar"><i :style="{ width: barPct(p.value) }"></i></span>
               <span class="prov-num">{{ p.value }}</span>
             </div>
             <div v-if="!rankRows.length" class="pane-empty">
-              暂无供应商地区数据。进入供应商商品详情页会自动采集所在地区（简略地址），进入店铺主页会补充详细地址；未采集到地址的供应商归入「未识别地区」，不会按公司名猜测。
+              暂无供应商地区数据。进入供应商商品详情页会自动采集所在地区（简略地址），进入店铺主页/工商页会补充详细地址；只有详细地址能定位到地图。
             </div>
           </div>
         </div>
@@ -651,7 +783,7 @@ watch(rankMode, () => {
           <div class="side-title">
             {{ listTitle }} 供应商
             <span class="side-sub">{{ filteredSuppliers.length }} 家</span>
-            <el-button v-if="selectedProvince || selectedCity" link type="primary" size="small" class="side-clear" @click="clearSelection">查看全部</el-button>
+            <el-button v-if="selectedProvince || selectedRegion" link type="primary" size="small" class="side-clear" @click="clearSelection">{{ drillProvince ? '查看全省' : '查看全部' }}</el-button>
           </div>
           <div class="sup-list">
             <div v-for="s in filteredSuppliers" :key="s.name" class="sup-item">
@@ -666,6 +798,8 @@ watch(rankMode, () => {
                 </div>
                 <div class="sup-tags">
                   <el-tag v-if="s.city" size="small" effect="plain" type="primary">{{ s.parentCity ? s.parentCity + ' · ' + s.city : s.city }}</el-tag>
+                  <el-tag v-if="s.detailed" size="small" type="success" effect="plain">已标注{{ s.detailed.district ? ' · ' + s.detailed.district : '' }}</el-tag>
+                  <el-tag v-else size="small" type="info" effect="plain">仅省市，未标注地图</el-tag>
                   <el-tag v-if="s.chatCount" size="small" type="warning">聊天 {{ s.chatCount }}</el-tag>
                   <el-tag v-else size="small" type="info">未沟通</el-tag>
                   <el-tag v-if="s.isFactory === '是'" size="small" type="success" effect="plain">真实工厂</el-tag>
@@ -707,6 +841,12 @@ watch(rankMode, () => {
 .mp-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; }
 .mp-map-card { background: #fff; border: 1px solid #ebeef5; border-radius: 10px; padding: 14px 16px 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03); }
 .mp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mp-toolbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mp-crumb { font-size: 14px; font-weight: 600; color: #c9975c; }
+.mp-legend { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #909399; }
+.mp-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; }
+.mp-legend .dot.contacted { background: #c9873c; }
+.mp-legend .dot.idle { background: #8e9aaf; }
 .mp-tip { font-size: 12px; color: #a8abb2; }
 .mp-chart { width: 100%; height: 600px; }
 
@@ -715,7 +855,6 @@ watch(rankMode, () => {
 .side-title { display: flex; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; color: #303133; margin-bottom: 10px; }
 .side-sub { font-size: 12px; font-weight: 400; color: #a8abb2; }
 .side-clear { margin-left: auto; }
-.side-switch { margin-left: auto; }
 
 .prov-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
 .prov-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
