@@ -12,6 +12,7 @@ import {
   normAddress, loadAmapKey, saveAmapKey, loadGeocodeCache, saveGeocodeCache,
   isFreshFail, geocodeAddress, isAccurateLevel,
 } from '@/utils/geocode.js'
+import { getRemoteConfig, remoteApi } from '@/utils/remoteClient.js'
 import chinaGeo from '@/utils/china-map.json'
 import provinceMaps from '@/utils/china-province-maps.json'
 import cityMaps from '@/utils/china-city-maps.json'
@@ -30,6 +31,10 @@ const cityRegionNamesCache = new Map()
 const PART_SUFFIX = '__part'
 
 const suppliers = ref([])
+const allSuppliers = ref([])     // 未按「全部/我的/同事」筛选的完整列表
+const mapFilter = ref('all')      // all=全部 | mine=我的 | others=同事
+const serverGeocodeReady = ref(false) // 已登录服务器且管理员已配置高德 Key：可走服务器代理
+const geoAutoShare = ref(true)        // 管理员开关：解析结果是否自动共享给团队（写回供应商 geo 并同步）
 const loading = ref(false)
 const metric = ref('contacted')   // contacted | suppliers | messages
 const selectedProvince = ref('')
@@ -220,6 +225,26 @@ const listTitle = computed(() => {
   return selectedProvince.value || '全部地区'
 })
 
+// 地图筛选：全部 / 我的（我看过或采集过）/ 同事（其他成员看过或采集过）
+function applyMapFilter() {
+  const list = allSuppliers.value
+  const f = mapFilter.value
+  if (f === 'mine') {
+    suppliers.value = list.filter(s => s.localOwned || (s.contributors || []).some(c => c.is_self))
+  } else if (f === 'others') {
+    suppliers.value = list.filter(s => (s.contributors || []).some(c => !c.is_self))
+  } else {
+    suppliers.value = list
+  }
+  if (selectedRegion.value && !mapLevelStats.value.has(selectedRegion.value)) selectedRegion.value = ''
+  if (selectedProvince.value && selectedProvince.value !== UNKNOWN && !provinceStats.value.has(selectedProvince.value)) {
+    selectedProvince.value = ''
+    drillProvince.value = ''
+    drillCity.value = ''
+  }
+  nextTick(() => renderChart())
+}
+
 function scoreTagType(level) {
   if (level === '高') return 'success'
   if (level === '中') return 'warning'
@@ -397,10 +422,36 @@ function attachGeoState(s) {
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)) }
 
+// 地理编码：已登录服务器时优先走服务器代理（管理员配置的高德 Key，结果全队共享缓存）；
+// 服务器不可用/未配置 Key 时回退到本机填写的高德 Key 直连
+async function geocodeWithFallback(address) {
+  const key = amapKey.value
+  let serverErr = null
+  const cfg = await getRemoteConfig()
+  if (cfg.serverAddress && cfg.sessionToken) {
+    try {
+      return await remoteApi('/api/v1/geo/geocode', 'POST', { address })
+    } catch (e) {
+      serverErr = e
+    }
+  }
+  if (key) return geocodeAddress(address, key)
+  if (serverErr) throw serverErr
+  throw new Error('缺少地址或高德 Key')
+}
+
 async function runGeocode(retryFailed = false) {
   if (geocodeProgress.value.running) return
-  const key = amapKey.value
-  if (!key) {
+  const cfg = await getRemoteConfig()
+  const serverReady = !!(cfg.serverAddress && cfg.sessionToken)
+  if (serverReady) {
+    const geoCfg = await remoteApi('/api/v1/geo/config').catch(() => null)
+    geoAutoShare.value = geoCfg?.auto_share !== false
+    serverGeocodeReady.value = !!geoCfg?.has_key
+  } else {
+    serverGeocodeReady.value = false
+  }
+  if (!serverReady && !amapKey.value) {
     ElMessage.warning('请先填写高德开放平台「Web服务」Key')
     return
   }
@@ -419,12 +470,16 @@ async function runGeocode(retryFailed = false) {
   for (const s of targets) {
     const ck = normAddress(s.address)
     try {
-      const result = await geocodeAddress(s.address, key)
+      const result = await geocodeWithFallback(s.address)
       if (result) {
         geocodeCache[ck] = { ok: true, ...result, ts: Date.now() }
         s.geo = { lng: result.lng, lat: result.lat, level: result.level, accurate: result.accurate, formatted: result.formatted }
         s.geoState = 'ok'
         s.geoError = ''
+        // 解析结果写回供应商档案并随同步共享给团队；管理员关闭「自动共享」时只在本地使用
+        if (geoAutoShare.value) {
+          try { await api('/api/v1/suppliers/geo', 'POST', { name: s.name, geo: { ...s.geo, updated_at: Date.now() } }) } catch {}
+        }
       } else {
         geocodeCache[ck] = { ok: false, reason: '高德未匹配到该地址', ts: Date.now() }
         s.geo = null
@@ -473,10 +528,20 @@ async function saveKeyAndGeocode() {
 async function load() {
   loading.value = true
   try {
-    const [res, chatRes] = await Promise.all([
+    const cfg = await getRemoteConfig()
+    const remoteReady = !!(cfg.serverAddress && cfg.sessionToken)
+    const [res, chatRes, pointsRes, geoCfg] = await Promise.all([
       api('/api/v1/products/grouped', 'GET'),
       api('/api/v1/chat/conversations', 'GET'),
+      // 已登录服务器：拉取全队点位（共享 geo + 贡献者头像）
+      remoteReady ? remoteApi('/api/v1/suppliers/map-points?filter=all').catch(() => null) : Promise.resolve(null),
+      // 服务器地理编码配置：管理员是否配置了高德 Key、是否自动共享解析结果
+      remoteReady ? remoteApi('/api/v1/geo/config').catch(() => null) : Promise.resolve(null),
     ])
+    geoAutoShare.value = geoCfg?.auto_share !== false
+    serverGeocodeReady.value = remoteReady && !!geoCfg?.has_key
+    const remotePoints = new Map()
+    if (Array.isArray(pointsRes)) for (const p of pointsRes) remotePoints.set(p.name, p)
     const chatMap = new Map()
     for (const c of (chatRes?.suppliers || [])) {
       const key = c.supplier_name || c.display_name || c.login_id || ''
@@ -491,6 +556,8 @@ async function load() {
       const chat = chatMap.get(name)
       const region = resolveRegion(address, briefAddress)
       const fi = g.archive?.factory_info || null
+      const point = remotePoints.get(name)
+      const sharedGeo = point?.geo || g.archive?.geo || null
       const s = {
         name,
         address,
@@ -509,8 +576,19 @@ async function load() {
         factoryScore: typeof g.archive?.factory_score === 'number' ? g.archive.factory_score : null,
         factoryLevel: g.archive?.factory_level || '',
         isFactory: fi?.['是否真实工厂'] || '',
+        contributors: point?.contributors || g.archive?.contributors || [],
+        localOwned: (g.product_count || 0) > 0 || (g.comment_count || 0) > 0
+          || (g.products || []).some(p => (p.comment_count || 0) > 0),
       }
       attachGeoState(s)
+      if (sharedGeo && Number.isFinite(Number(sharedGeo.lng)) && Number.isFinite(Number(sharedGeo.lat))) {
+        s.geo = {
+          lng: Number(sharedGeo.lng), lat: Number(sharedGeo.lat),
+          level: sharedGeo.level || '', accurate: !!sharedGeo.accurate, formatted: sharedGeo.formatted || '',
+        }
+        s.geoState = 'ok'
+        s.geoError = ''
+      }
       list.push(s)
       seen.add(name)
     }
@@ -536,22 +614,17 @@ async function load() {
         factoryScore: null,
         factoryLevel: '',
         isFactory: '',
+        contributors: remotePoints.get(name)?.contributors || [],
+        localOwned: (c.count || 0) > 0,
       }
       attachGeoState(s)
       list.push(s)
     }
-    suppliers.value = list
-    if (selectedRegion.value && !mapLevelStats.value.has(selectedRegion.value)) {
-      selectedRegion.value = ''
-    }
-    if (selectedProvince.value && selectedProvince.value !== UNKNOWN && !provinceStats.value.has(selectedProvince.value)) {
-      selectedProvince.value = ''
-      drillProvince.value = ''
-      drillCity.value = ''
-    }
+    allSuppliers.value = list
+    applyMapFilter()
     await nextTick()
     renderChart()
-    if (amapKey.value && geoSummary.value.pending > 0) runGeocode(false)
+    if ((amapKey.value || serverGeocodeReady.value) && geoSummary.value.pending > 0) runGeocode(false)
   } catch (e) {
     console.error('[MapPage] 加载失败:', e)
     ElMessage.error('地图数据加载失败：' + (e?.message || e))
@@ -610,6 +683,12 @@ function buildSupplierMarkers() {
 
 function renderChart() {
   if (!chartEl.value) return
+  // 当前指标全为 0（如同事账号没有聊天数据，或看「同事」筛选）但地图有带省份的供应商时，
+  // 自动切到「全部供应商」，避免鼠标悬停有数据却没有任何色块
+  if (metric.value !== 'suppliers' && !rankRows.value.length && suppliers.value.some(s => s.province)) {
+    metric.value = 'suppliers'
+    return
+  }
   if (!chart) {
     chart = echarts.init(chartEl.value)
     chart.on('click', onChartClick)
@@ -1026,6 +1105,11 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
               <el-radio-button value="suppliers">全部供应商</el-radio-button>
               <el-radio-button value="messages">聊天消息数</el-radio-button>
             </el-radio-group>
+            <el-radio-group v-model="mapFilter" size="small" @change="applyMapFilter">
+              <el-radio-button value="all">全部</el-radio-button>
+              <el-radio-button value="mine">我的</el-radio-button>
+              <el-radio-button value="others">同事</el-radio-button>
+            </el-radio-group>
           </div>
           <span class="mp-legend" v-if="drillProvince">
             <i class="dot contacted"></i>已沟通
@@ -1078,14 +1162,21 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
             <el-input v-model="amapKeyInput" size="small" type="password" show-password placeholder="高德开放平台「Web服务」Key" />
             <el-button size="small" type="primary" @click="saveKeyAndGeocode">保存</el-button>
           </div>
-          <div class="geo-hint">Key 仅保存在本机浏览器；按工商/店铺详细地址解析真实经纬度，解析失败不落点。可在 lbs.amap.com 申请「Web服务」Key。</div>
+          <div class="geo-hint">Key 仅保存在本机浏览器；按工商/店铺详细地址解析真实经纬度，解析失败不落点。可在 lbs.amap.com 申请「Web服务」Key。
+            <template v-if="serverGeocodeReady">
+              当前已登录服务器：优先走管理员配置的高德代理<template v-if="geoAutoShare">，解析结果自动共享给团队（其他成员同步后直接可用）；</template><template v-else>，管理员已关闭「自动共享解析结果」，解析仅在本机使用。</template>
+            </template>
+            <template v-else>已登录服务器且管理员配置了高德 Key 时，优先走服务器代理并共享解析结果。</template>
+          </div>
           <div v-if="geocodeProgress.running" class="geo-progress">
             正在解析 {{ geocodeProgress.done }}/{{ geocodeProgress.total }}（失败 {{ geocodeProgress.failed }}）
           </div>
           <div v-else-if="geocodeProgress.error" class="geo-error">{{ geocodeProgress.error }}</div>
           <div v-else class="geo-actions">
-            <el-button v-if="geoSummary.pending > 0 && amapKey" size="small" @click="runGeocode(false)">解析 {{ geoSummary.pending }} 个地址</el-button>
-            <el-button v-if="geoSummary.failed > 0 && amapKey" size="small" @click="runGeocode(true)">重试失败项（{{ geoSummary.failed }}）</el-button>
+            <el-button v-if="geoSummary.pending > 0 && (amapKey || serverGeocodeReady)" size="small" @click="runGeocode(false)">
+              {{ serverGeocodeReady && !amapKey ? '服务器代理解析' : '解析' }} {{ geoSummary.pending }} 个地址
+            </el-button>
+            <el-button v-if="geoSummary.failed > 0 && (amapKey || serverGeocodeReady)" size="small" @click="runGeocode(true)">重试失败项（{{ geoSummary.failed }}）</el-button>
           </div>
         </div>
 
@@ -1141,7 +1232,19 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
               @click="focusSupplier(s)"
             >
               <div class="sup-main">
-                <div class="sup-name" :title="s.name">{{ s.name }}</div>
+                <div class="sup-name-row">
+                  <div class="sup-name" :title="s.name">{{ s.name }}</div>
+                  <div v-if="s.contributors && s.contributors.length" class="sup-avatars">
+                    <span
+                      v-for="(c, i) in s.contributors.slice(0, 5)"
+                      :key="'sc-' + (c.user_id ?? i) + '-' + i"
+                      class="sup-av"
+                      :style="{ background: c.avatar_color || '#8a8f99', zIndex: 5 - i }"
+                      :title="`${c.nickname || '匿名'}${c.is_self ? '（我）' : ''}${(c.actions || []).includes('collected') ? ' · 采集过档案' : ''}`"
+                    >{{ (c.nickname || '?').slice(0, 1) }}</span>
+                    <span v-if="s.contributors.length > 5" class="sup-av more">+{{ s.contributors.length - 5 }}</span>
+                  </div>
+                </div>
                 <div
                   class="sup-addr"
                   :class="{ empty: !s.address && !s.briefAddress, brief: s.source === 'brief' }"
@@ -1248,7 +1351,17 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
 .sup-item:hover { background: #fdf7ef; }
 .sup-item.on { background: #fdf4ea; box-shadow: inset 0 0 0 1px #e0ba8a; }
 .sup-main { flex: 1; min-width: 0; }
-.sup-name { font-size: 13px; font-weight: 600; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sup-name-row { display: flex; align-items: center; gap: 8px; }
+.sup-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sup-avatars { display: inline-flex; align-items: center; flex-shrink: 0; padding-left: 5px; }
+.sup-av {
+  width: 18px; height: 18px; border-radius: 50%; border: 1px solid #fff;
+  margin-left: -5px; color: #fff; font-size: 10px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; line-height: 1; overflow: hidden; box-sizing: border-box;
+}
+.sup-av:first-child { margin-left: 0; }
+.sup-av.more { background: #9ca3af; font-size: 9px; }
 .sup-addr { margin-top: 2px; font-size: 11px; color: #b08a58; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sup-addr.empty { color: #c0c4cc; }
 .sup-addr.brief { color: #a57b46; font-style: italic; }

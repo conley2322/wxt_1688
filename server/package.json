@@ -1,15 +1,17 @@
 {
   "name": "alocs-1688-server",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "ALOCS-1688 多人共享服务端 — 接收扩展端同步的笔记与浏览/出现流水",
+  "description": "ALOCS-1688 多人共享服务端 — 账号登录、增量同步、供应商档案与地图共享",
   "scripts": {
     "start": "node src/app.js",
-    "dev": "nodemon src/app.js"
+    "dev": "nodemon src/app.js",
+    "reset-admin": "node src/cli/reset-admin.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
+    "compression": "^1.7.4",
     "cors": "^2.8.5",
     "express": "^4.21.2"
   },

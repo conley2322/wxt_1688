@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { Calendar } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app.js'
@@ -14,9 +14,33 @@ const version = appStore.config.app.version
 const productName = appStore.config.app.name
 const producer = 'Conley'
 
-const updates = ref([
-  
-])
+// 与「关于」页一致：初始只渲染 5 条，向下滑动再加载下一批
+const PAGE_SIZE = 5
+const updates = ref([])
+const visibleCount = ref(PAGE_SIZE)
+const visibleUpdates = computed(() => updates.value.slice(0, visibleCount.value))
+const hasMore = computed(() => visibleCount.value < updates.value.length)
+const moreEl = ref(null)
+let observer = null
+
+async function loadMore() {
+  if (!hasMore.value) return
+  visibleCount.value = Math.min(updates.value.length, visibleCount.value + PAGE_SIZE)
+  await nextTick()
+  if (observer && moreEl.value) {
+    observer.unobserve(moreEl.value)
+    if (hasMore.value) observer.observe(moreEl.value)
+  }
+}
+
+function setupObserver() {
+  if (observer) observer.disconnect()
+  if (!moreEl.value || !hasMore.value) return
+  observer = new IntersectionObserver((entries) => {
+    if (entries.some(e => e.isIntersecting)) loadMore()
+  }, { root: null, rootMargin: '80px 0px' })
+  observer.observe(moreEl.value)
+}
 
 onMounted(async () => {
   // 单机版：无角色体系，始终可发布
@@ -30,6 +54,13 @@ onMounted(async () => {
   } catch (e) {
     console.log('使用mock数据')
   }
+  await nextTick()
+  setupObserver()
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
 })
 </script>
 
@@ -67,7 +98,12 @@ onMounted(async () => {
       </button>
     </div>
     
-    <UpdateTimeline :items="updates" />
+    <UpdateTimeline :items="visibleUpdates" />
+
+    <div v-if="updates.length" ref="moreEl" class="updates-more">
+      <span v-if="hasMore">向下滑动加载更多（已显示 {{ visibleCount }} / {{ updates.length }} 条）</span>
+      <span v-else>已显示全部 {{ updates.length }} 条更新记录</span>
+    </div>
   </section>
 </template>
 
@@ -213,5 +249,12 @@ onMounted(async () => {
 .btn-primary:active {
   transform: translateY(0);
   box-shadow: 0 1px 3px rgba(59,130,246,0.3);
+}
+
+.updates-more {
+  padding: 6px 0 2px;
+  text-align: center;
+  font-size: 12px;
+  color: #a8abb2;
 }
 </style>

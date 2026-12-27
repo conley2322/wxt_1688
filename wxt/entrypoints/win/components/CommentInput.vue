@@ -1,9 +1,7 @@
 <template>
   <div ref="rootEl" class="rich-editor-wrap" :class="{ fullscreen: isFullscreen, compact }">
     <div class="editor-header">
-      <div v-if="showToolbar" id="_toolbar_normal" class="toolbar-container" :style="{ display: isFullscreen ? 'none' : '' }"></div>
-      <div v-if="showToolbar" id="_toolbar_full" class="toolbar-container" :style="{ display: isFullscreen ? '' : 'none' }"></div>
-      <span v-if="statusText" class="save-status" :class="status">{{ statusText }}</span>
+      <span class="save-status" :class="status">{{ statusLabel }}</span>
       <button
         class="action-btn save-btn"
         :class="{ dirty: dirty && status !== 'saving' }"
@@ -34,35 +32,35 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { createEditor, createToolbar } from '@wangeditor/editor'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { createEditor } from '@wangeditor/editor'
 import '@wangeditor/editor/dist/css/style.css'
 import { api } from '@/utils/dataClient.js'
 
 const props = defineProps({
   kind: { type: String, required: true }, // product / supplier
   target: { type: String, required: true }, // 商品 offer_id 或供应商名称
-  placeholder: { type: String, default: '写点什么，编辑后自动保存...' },
-  showToolbar: { type: Boolean, default: true }, // 找工厂卡片里隐藏工具栏（空间太小）
+  placeholder: { type: String, default: '写点什么，编辑后点保存...' },
+  showToolbar: { type: Boolean, default: true }, // 兼容旧调用方（工具栏已统一移除）
   memberId: { type: String, default: '' }, // 供应商 memberId，与名字共同作为备注的稳定键
   repOfferId: { type: String, default: '' }, // 找工厂卡的代表商品 offerId（后端反查公司名当别名）
   hideFullscreen: { type: Boolean, default: false }, // 宿主自管全屏（找工厂卡全屏覆盖层内嵌时隐藏自带全屏按钮）
-  compact: { type: Boolean, default: false }, // 小屏顶部横向嵌入：压缩工具栏与编辑区高度
+  compact: { type: Boolean, default: false }, // 小屏顶部横向嵌入：压缩编辑区高度
 })
 
 // 保存成功后抛给宿主（找工厂卡用它刷新统计）；win 页面不监听也不受影响
 const emit = defineEmits(['saved'])
 
 let editor = null
-let toolbarNormal = null
-let toolbarFull = null
 const rootEl = ref(null)
 const isFullscreen = ref(false)
 const canFullscreen = ref(true)
 
-// 自动保存状态：'' | saving | saved | error
+// 保存状态：'' | saving | saved | error
 const status = ref('')
 const statusText = ref('')
+// 最近一次保存时间（加载时取已有备注的更新时间，保存成功后更新为当前时间）
+const lastSavedAt = ref(0)
 // 是否有未保存修改：改为手动保存后，由它驱动保存按钮的可用/高亮状态
 const dirty = ref(false)
 let ready = false
@@ -73,38 +71,25 @@ let onCommentChanged = null
 let onKeySave = null
 let pollTimer = null
 
-const FULL_TOOLBAR = [
-  'headerSelect', '|',
-  'bold', 'italic', 'underline', 'through', '|',
-  'color', 'bgColor', '|',
-  'fontSize', 'fontFamily', '|',
-  'bulletedList', 'numberedList', 'todo', '|',
-  'blockquote', 'codeBlock', '|',
-  'insertLink', 'insertImage', 'insertTable', '|',
-  'undo', 'redo', 'clearStyle',
-]
-
-let normalKeys = ['bold', 'italic', '|', 'insertImage']
-
-function makeNormalKeys(cfg) {
-  if (!cfg) return ['bold', 'italic', '|', 'insertImage']
-  const keys = []
-  if (cfg.bold) keys.push('bold')
-  if (cfg.italic) keys.push('italic')
-  if (cfg.underline) keys.push('underline')
-  if (cfg.strikethrough) keys.push('through')
-  if (cfg.heading) keys.push('headerSelect')
-  if (keys.length) keys.push('|')
-  if (cfg.bulletList) keys.push('bulletedList')
-  if (cfg.orderedList) keys.push('numberedList')
-  if (cfg.blockquote) keys.push('blockquote')
-  if (cfg.code) keys.push('codeBlock')
-  if (cfg.link || cfg.image) keys.push('|')
-  if (cfg.link) keys.push('insertLink')
-  if (cfg.image) keys.push('insertImage')
-  if (keys.length === 0) keys.push('bold')
-  return keys
+function fmtSaveTime(ts) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = n => String(n).padStart(2, '0')
+  const now = new Date()
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  const time = `${p(d.getHours())}:${p(d.getMinutes())}`
+  return sameDay ? time : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${time}`
 }
+
+// 右侧状态文案：保存中 / 失败 / 已保存 + 保存时间
+const statusLabel = computed(() => {
+  if (status.value === 'saving') return '保存中…'
+  if (status.value === 'error') return '保存失败，可重试'
+  if (statusText.value) return statusText.value
+  if (lastSavedAt.value) return `已保存 ${fmtSaveTime(lastSavedAt.value)}`
+  return ''
+})
 
 // 找工厂卡带上代表商品 offerId：后端据此反查公司名当别名，与详情页写的那条对齐
 function repQuery() {
@@ -129,7 +114,15 @@ function autoPath() {
 // 之前自动保存的体验不好（打字时一直在存、失败也无感），改为显式触发。
 function setStatus(s) {
   status.value = s
-  statusText.value = s === 'saving' ? '保存中…' : s === 'saved' ? '已保存' : s === 'error' ? '保存失败，可重试' : ''
+  statusText.value = ''
+}
+
+// 图片插入：粘贴/拖拽图片时由 wangEditor 调用。
+// 当前图片以 base64 存入本地备注；后续接入图库后，把这里改为上传返回的图片 URL 再 insertFn(url, name) 即可
+async function insertImageFile(file, insertFn) {
+  const reader = new FileReader()
+  reader.onload = (e) => insertFn(e.target.result, file.name)
+  reader.readAsDataURL(file)
 }
 
 async function doSave() {
@@ -140,9 +133,9 @@ async function doSave() {
     const res = await api(autoPath(), 'PUT', { text: html, member_id: props.memberId || '', rep_offer: props.repOfferId || '' })
     if (res.code === 200) {
       dirty.value = false
+      lastSavedAt.value = Date.now()
       setStatus('saved')
       emit('saved')
-      setTimeout(() => { if (statusText.value === '已保存') setStatus('') }, 2000)
     } else {
       setStatus('error')
     }
@@ -156,18 +149,13 @@ onMounted(async () => {
 
   try {
     const stored = await browser.storage.local.get('toolbarConfig')
-    if (stored.toolbarConfig) {
-      normalKeys = makeNormalKeys(stored.toolbarConfig)
-      if (stored.toolbarConfig.fullscreen !== false) canFullscreen.value = true
-    }
+    if (stored.toolbarConfig && stored.toolbarConfig.fullscreen === false) canFullscreen.value = false
   } catch {}
 
   // 创建编辑器。注意：选择器一律在自己根节点内查元素后传「元素对象」——
   // 不能传字符串，wangEditor 内部用全局 document.querySelector，
   // 跨文档场景（如 IM 页面板挂在同源 iframe 里）会查错文档导致编辑器挂不上
   const containerEl = rootEl.value?.querySelector('#_editor_container')
-  const tbNormalEl = rootEl.value?.querySelector('#_toolbar_normal')
-  const tbFullEl = rootEl.value?.querySelector('#_toolbar_full')
   editor = createEditor({
     selector: containerEl,
     html: '<p><br></p>',
@@ -185,28 +173,14 @@ onMounted(async () => {
       },
       MENU_CONF: {
         uploadImage: {
-          // 单机版：图片直接以 base64 存入本地 IndexedDB，无服务器上传
           async customUpload(file, insertFn) {
-            const reader = new FileReader()
-            reader.onload = (e) => {
-              insertFn(e.target.result, file.name)
-            }
-            reader.readAsDataURL(file)
+            await insertImageFile(file, insertFn)
           },
         },
       },
     },
     mode: 'simple',
   })
-
-  toolbarNormal = props.showToolbar ? createToolbar({
-    editor, selector: tbNormalEl,
-    config: { toolbarKeys: normalKeys }, mode: 'simple',
-  }) : null
-  toolbarFull = props.showToolbar ? createToolbar({
-    editor, selector: tbFullEl,
-    config: { toolbarKeys: FULL_TOOLBAR }, mode: 'simple',
-  }) : null
 
   try { editor.disableHoverbar() } catch {}
 
@@ -219,6 +193,10 @@ onMounted(async () => {
       suppress = true
       editor.setHtml(mine.text)
       suppress = false
+    }
+    if (mine) {
+      const ts = new Date(mine.updated_at || mine.created_at || 0).getTime()
+      if (ts) lastSavedAt.value = ts
     }
   } catch {}
 
@@ -296,8 +274,6 @@ onBeforeUnmount(() => {
     try { browser.storage.onChanged.removeListener(onCommentChanged) } catch {}
   }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  try { toolbarNormal?.destroy() } catch {}
-  try { toolbarFull?.destroy() } catch {}
   try { editor?.destroy() } catch {}
 })
 
@@ -316,8 +292,7 @@ function toggleFullscreen() {
   position: fixed; top: 0; left: 0; right: 0; bottom: 0;
   z-index: 2147483647; display: flex; flex-direction: column;
 }
-.editor-header { display: flex; align-items: center; gap: 6px; padding: 6px 12px; flex-shrink: 0; }
-.toolbar-container { flex: 1; min-width: 0; }
+.editor-header { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 12px; flex-shrink: 0; }
 .save-status { font-size: 11px; color: #999; flex-shrink: 0; }
 .save-status.saved { color: #52c41a; }
 .save-status.error { color: #ff4d4f; }
@@ -332,16 +307,20 @@ function toggleFullscreen() {
 .save-btn:active { transform: translateY(1px); }
 .fullscreen-btn { width: 28px; height: 28px; background: transparent; color: #999; flex-shrink: 0; }
 .fullscreen-btn:hover { background: #f0f0f0; color: #333; }
-.editor-container { flex: 1; min-height: 120px; overflow-y: auto; }
+.editor-container { flex: 1; min-height: 120px; overflow-y: auto; overflow-x: hidden; }
 .editor-container.is-fullscreen { flex: 1; }
 
 :deep(.w-e-toolbar) { border: none !important; border-bottom: 1px solid #f0f0f0 !important; border-radius: 0 !important; }
-:deep(.w-e-text-container) { border: none !important; border-radius: 0 !important; }
-:deep(.w-e-text-container [data-slate-editor]) { min-height: 100px; padding: 8px 12px; font-size: 13px; line-height: 1.6; }
-:deep(.w-e-bar-item button) { width: 28px; height: 28px; }
-:deep(.w-e-bar-item button svg) { width: 14px; height: 14px; }
-:deep(.w-e-bar) { padding: 2px 4px; }
-:deep(.w-e-text-placeholder) { top: 10px; left: 12px; font-size: 13px; color: #ccc; }
+:deep(.w-e-text-container) { border: none !important; border-radius: 0 !important; overflow-x: hidden !important; }
+:deep(.w-e-text-container .w-e-scroll) { overflow-x: hidden !important; }
+:deep(.w-e-text-container [data-slate-editor]) { min-height: 100px; padding: 8px 12px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; word-break: break-word; }
+/* 连续长串（无空格）强制换行，避免备注区出现横向滚动条 */
+:deep(.w-e-text-container [data-slate-editor] *) { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+/* 正文段落去掉默认外边距，避免首行与光标/占位文字错位 */
+:deep(.w-e-text-container [data-slate-editor] p) { margin: 0; }
+:deep(.w-e-text-container [data-slate-editor] p + p) { margin-top: 4px; }
+/* 占位文字与正文同一内边距、字号、行高，保证光标与文字位置对齐 */
+:deep(.w-e-text-placeholder) { top: 8px; left: 12px; font-size: 13px; line-height: 1.6; color: #ccc; }
 :deep(.w-e-modal) { z-index: 2147483648; }
 
 /* 小屏顶部横向嵌入：压缩编辑器，适配 160px 高面板 */
@@ -349,9 +328,6 @@ function toggleFullscreen() {
 .rich-editor-wrap.compact .editor-header { padding: 2px 8px; gap: 4px; }
 .rich-editor-wrap.compact .save-btn { height: 22px; padding: 0 6px; }
 .rich-editor-wrap.compact .editor-container { min-height: 0; overflow-y: auto; }
-.rich-editor-wrap.compact :deep(.w-e-bar) { padding: 0 2px; }
-.rich-editor-wrap.compact :deep(.w-e-bar-item button) { width: 24px; height: 24px; }
-.rich-editor-wrap.compact :deep(.w-e-bar-item button svg) { width: 13px; height: 13px; }
 .rich-editor-wrap.compact :deep(.w-e-text-container) { min-height: 0 !important; }
 .rich-editor-wrap.compact :deep(.w-e-text-container [data-slate-editor]) {
   min-height: 46px;
@@ -359,5 +335,5 @@ function toggleFullscreen() {
   font-size: 12px;
   line-height: 1.5;
 }
-.rich-editor-wrap.compact :deep(.w-e-text-placeholder) { top: 4px; left: 8px; font-size: 12px; }
+.rich-editor-wrap.compact :deep(.w-e-text-placeholder) { top: 4px; left: 8px; font-size: 12px; line-height: 1.5; }
 </style>

@@ -36,12 +36,15 @@ function fmtSec(s) {
 
 function render() {
   if (!chartEl.value) return
-  if (chartEl.value.offsetWidth < 10) return
+  const w = chartEl.value.offsetWidth
+  if (w < 10) return
   if (!chart) {
     chart = echarts.init(chartEl.value)
     chart.on('click', p => {
       if (p.componentType === 'series') emit('pick', p.value[0])
     })
+  } else {
+    chart.resize()
   }
   const data = (props.daily || [])
     .filter(d => d.count > 0)
@@ -51,6 +54,10 @@ function render() {
   const p = n => String(n).padStart(2, '0')
   const dstr = d => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
   const start = new Date(today.getTime() - (props.days - 1) * 86400000)
+  // 宽度自适应：按容器可用宽度算格子边长，保证近 150 天的所有格子都能完整显示，不被裁掉
+  const labelW = 26
+  const weeks = Math.ceil(props.days / 7) + 1
+  const cell = Math.max(8, Math.min(13, Math.floor((w - labelW - 4) / weeks)))
 
   chart.setOption({
     visualMap: {
@@ -58,7 +65,7 @@ function render() {
       inRange: { color: ['#e8eee9', '#a9cfb6', '#6ea985', '#3e6b52'] },
     },
     calendar: {
-      top: 20, left: 'center', cellSize: 13,
+      top: 22, left: labelW, right: 2, cellSize: cell,
       range: [dstr(start), dstr(today)],
       itemStyle: { color: '#fafafa', borderColor: '#fff', borderWidth: 2 },
       splitLine: { show: false },
@@ -68,7 +75,7 @@ function render() {
     },
     series: [{
       type: 'heatmap', coordinateSystem: 'calendar', data,
-      itemStyle: { borderRadius: 3 },
+      itemStyle: { borderRadius: 2 },
     }],
     tooltip: {
       formatter: pt => {
@@ -77,7 +84,6 @@ function render() {
       },
     },
   }, { notMerge: true })
-  chart.resize()
 }
 
 onMounted(async () => {

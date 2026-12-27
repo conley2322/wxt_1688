@@ -62,9 +62,10 @@ const supplierOpen = ref(true)
         <div class="others-wrap">
           <OthersComments
             v-if="store.currentSupplierName"
-            :key="'others-' + store.currentSupplierName"
+            :key="'others-' + store.currentSupplierName + '|' + store.currentSupplierMemberId"
             kind="supplier"
             :target="store.currentSupplierName"
+            :memberId="store.currentSupplierMemberId"
             :compact="compact"
           />
         </div>

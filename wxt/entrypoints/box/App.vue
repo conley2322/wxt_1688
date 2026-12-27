@@ -61,6 +61,19 @@ function avatarColor(name) {
   return AVATAR_COLORS[h % AVATAR_COLORS.length]
 }
 
+// ── 看过的人（商品行右侧 / 供应商行右侧），头像重叠排列 ──
+const MAX_AVATARS = 5
+const productViewers = computed(() => info.value?.others?.viewers || [])
+const supplierViewers = computed(() => info.value?.supplier_viewers || [])
+function viewersTitle(list, label) {
+  const names = list.slice(0, 12).map(u => u.nickname || '匿名')
+  const more = list.length > 12 ? ` 等 ${list.length} 人` : ''
+  return `${label}：${names.join('、')}${more}`
+}
+function showMoreCount(list) {
+  return list.length > MAX_AVATARS ? list.length - MAX_AVATARS : 0
+}
+
 // ── box1 上下双图：上「出现」面积折线 / 下「浏览」细柱 + 停留时长，共享时间轴联动 ──
 // 固定展示近 30 天（数据源为近 50 天，前端切片）
 const slicedTimeline = computed(() => {
@@ -259,34 +272,48 @@ const dotColor = computed(() => (iHaveViewed.value ? '#52c41a' : '#d9d9d9'))
   <template v-if="offer_id">
     <div class="box-card box-main-card">
       <div class="box-row">
-        <!-- 小圆点 -->
-        <span class="box-dot" :style="{ background: dotColor }"></span>
+        <div class="box-row-main">
+          <!-- 小圆点 -->
+          <span class="box-dot" :style="{ background: dotColor }"></span>
 
-        <!-- 出现次数（列表页刷出即 +1） -->
-        <span class="box-stat" title="出现次数：每次页面刷出这个商品 +1">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          出现 {{ appearCount }}
-        </span>
-
-        <!-- 浏览次数（点进详情页 +1） -->
-        <span class="box-stat" :style="{ color: iHaveViewed ? '#c9975c' : '#bbb' }" title="浏览次数：点进商品详情页 +1">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          浏览 {{ viewCount }}
-        </span>
-
-        <!-- 他人计数（蓝色系，区分自己的橙色） -->
-        <template v-if="others.appear_count > 0">
-          <span class="box-stat others-stat" title="其他成员看到该商品的次数">
+          <!-- 出现次数（列表页刷出即 +1） -->
+          <span class="box-stat" title="出现次数：每次页面刷出这个商品 +1">
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            他人出现 {{ others.appear_count }}
+            出现 {{ appearCount }}
           </span>
-        </template>
-        <template v-if="others.view_count > 0">
-          <span class="box-stat others-stat" title="其他成员浏览该商品详情页的次数">
+
+          <!-- 浏览次数（点进详情页 +1） -->
+          <span class="box-stat" :style="{ color: iHaveViewed ? '#c9975c' : '#bbb' }" title="浏览次数：点进商品详情页 +1">
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            他人浏览 {{ others.view_count }}
+            浏览 {{ viewCount }}
           </span>
-        </template>
+
+          <!-- 他人计数（蓝色系，区分自己的橙色） -->
+          <template v-if="others.appear_count > 0">
+            <span class="box-stat others-stat" title="其他成员看到该商品的次数">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              他人出现 {{ others.appear_count }}
+            </span>
+          </template>
+          <template v-if="others.view_count > 0">
+            <span class="box-stat others-stat" title="其他成员浏览该商品详情页的次数">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              他人浏览 {{ others.view_count }}
+            </span>
+          </template>
+        </div>
+
+        <!-- 右侧：看过该商品的用户头像（重叠排列） -->
+        <div v-if="productViewers.length" class="avatar-stack" :title="viewersTitle(productViewers, '看过该商品')">
+          <span
+            v-for="(u, i) in productViewers.slice(0, MAX_AVATARS)"
+            :key="'pv-' + (u.user_id ?? i) + '-' + i"
+            class="av"
+            :style="{ background: u.avatar_color || avatarColor(u.nickname), zIndex: MAX_AVATARS - i }"
+            :title="`${u.nickname || '匿名'}${u.is_self ? '（我）' : ''}`"
+          >{{ (u.nickname || '?').slice(0, 1) }}</span>
+          <span v-if="showMoreCount(productViewers)" class="av av-more" :style="{ zIndex: 0 }">+{{ showMoreCount(productViewers) }}</span>
+        </div>
       </div>
     </div>
 
@@ -295,9 +322,9 @@ const dotColor = computed(() => (iHaveViewed.value ? '#52c41a' : '#d9d9d9'))
       <div ref="chartEl" class="box1-chart"></div>
     </div>
 
-    <!-- box2：同供应商已看商品数（始终显示，无记录显示 0） -->
+    <!-- box2：同供应商已看商品数（始终显示，无记录显示 0）+ 右侧看过该供应商的用户头像 -->
     <div class="box-card box2-card">
-      <div class="box-row">
+      <div class="box-row box2-row">
         <span
           class="box-stat box2-stat"
           :style="{ color: supplierViewedCount > 0 ? '#c9975c' : '#bbb' }"
@@ -306,6 +333,16 @@ const dotColor = computed(() => (iHaveViewed.value ? '#52c41a' : '#d9d9d9'))
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           同供应商已看 {{ supplierViewedCount }} 个商品
         </span>
+        <div v-if="supplierViewers.length" class="avatar-stack" :title="viewersTitle(supplierViewers, '看过该供应商')">
+          <span
+            v-for="(u, i) in supplierViewers.slice(0, MAX_AVATARS)"
+            :key="'sv-' + (u.user_id ?? i) + '-' + i"
+            class="av"
+            :style="{ background: u.avatar_color || avatarColor(u.nickname), zIndex: MAX_AVATARS - i }"
+            :title="`${u.nickname || '匿名'}${u.is_self ? '（我）' : ''}${(u.actions || []).includes('collected') ? ' · 采集过档案' : ''}`"
+          >{{ (u.nickname || '?').slice(0, 1) }}</span>
+          <span v-if="showMoreCount(supplierViewers)" class="av av-more" :style="{ zIndex: 0 }">+{{ showMoreCount(supplierViewers) }}</span>
+        </div>
       </div>
     </div>
 
@@ -347,6 +384,50 @@ const dotColor = computed(() => (iHaveViewed.value ? '#52c41a' : '#d9d9d9'))
   flex-wrap: nowrap;
   justify-content: flex-start;
   width: 100%;
+}
+.box-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.box2-row {
+  justify-content: space-between;
+}
+/* 看过的人头像：重叠排列 */
+.avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 5px;
+}
+.avatar-stack .av {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid #fff;
+  margin-left: -5px;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.avatar-stack .av:first-child {
+  margin-left: 0;
+}
+.avatar-stack .av-more {
+  background: #9ca3af;
+  font-size: 8px;
 }
 .box-dot {
   width: 8px;

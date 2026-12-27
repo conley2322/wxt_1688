@@ -87,9 +87,18 @@ const allEntries = computed(() => {
     e.pinned = pinnedSuppliers.value.includes(e.name)
     e.address = e.group?.archive?.address || e.address || ''
     e.briefAddress = e.group?.archive?.brief_address || e.briefAddress || ''
+    // 归属：仅远端共享合并进来、本机无浏览/聊天数据的供应商归「其他」，其余归「我的」
+    e.origin = (e.group?.origin === 'other' && !e.chat) ? 'other' : 'mine'
   }
   return list
 })
+
+// 「我的 / 其他」两个 tab：我的 = 本机（单机/自己账号）的供应商，其他 = 其他成员共享的
+const supplierScope = ref('mine')
+const mineCount = computed(() => allEntries.value.filter(e => e.origin === 'mine').length)
+const otherCount = computed(() => allEntries.value.filter(e => e.origin === 'other').length)
+const scopeEntries = computed(() => allEntries.value.filter(
+  e => (supplierScope.value === 'other' ? e.origin === 'other' : e.origin === 'mine')))
 
 // 展示地址：有详细地址用详细地址，没有则回退详情页采集的简略地址（省市）
 function entryAddr(e) { return e.address || e.briefAddress || '' }
@@ -97,7 +106,7 @@ function entryAddrIsBrief(e) { return !e.address && !!e.briefAddress }
 
 const searchKw = computed(() => searchText.value.trim())
 // 第一步：搜索过滤（facet 计数与最终列表都以这一步为基数）
-const searchedEntries = computed(() => allEntries.value.filter(e => entryMatchSearch(e, searchKw.value)))
+const searchedEntries = computed(() => scopeEntries.value.filter(e => entryMatchSearch(e, searchKw.value)))
 
 // 级联计数：某维度的选项统计基于「通过搜索 + 其他维度已选条件」的条目，
 // 计数 ≥1 的选项才会出现 —— 保证选中某选项后，列表数量和面板数字一致，不会多出无关条目
@@ -230,6 +239,8 @@ async function loadTabOrder() {
 // 当前选中的供应商
 const currentName = ref('')
 const currentGroup = computed(() => groups.value.find(g => g.supplier_name === currentName.value) || null)
+// 当前供应商下有备注的商品：备注页直接展示商品备注，不用点进商品抽屉再往下滑
+const notedProducts = computed(() => (currentGroup.value?.products || []).filter(p => p.my_comment || p.comment_count > 0))
 // 浏览时长排行：该供应商各商品停留总时长降序（分组接口的 dwell_seconds 直接可用）
 const dwellRank = computed(() => (currentGroup.value?.products || [])
   .map(p => ({ offer_id: p.offer_id, title: p.title || p.offer_id, dwell: p.dwell_seconds || 0, views: p.view_count || 0 }))
@@ -789,6 +800,10 @@ async function deleteSupplier(name) {
     <!-- 左栏：供应商列表 -->
     <aside class="supplier-pane">
       <div class="pane-search">
+        <div class="scope-tabs">
+          <span class="scope-tab" :class="{ on: supplierScope === 'mine' }" @click="supplierScope = 'mine'">我的（{{ mineCount }}）</span>
+          <span class="scope-tab" :class="{ on: supplierScope === 'other' }" @click="supplierScope = 'other'">其他（{{ otherCount }}）</span>
+        </div>
         <el-input v-model="searchText" placeholder="搜索供应商 / 工厂信息 / 备注" clearable size="small" :prefix-icon="Search" />
         <div class="sort-toggle">
           <span class="sort-label">排序：</span>
@@ -864,7 +879,7 @@ async function deleteSupplier(name) {
           >📌</span>
         </div>
         <div v-if="mergedEntries.length === 0" class="pane-empty">
-          {{ (searchText || activeFilterCount) ? '没有匹配的供应商，试试放宽搜索或筛选条件' : '暂无供应商' }}
+          {{ (searchText || activeFilterCount) ? '没有匹配的供应商，试试放宽搜索或筛选条件' : (supplierScope === 'other' ? '暂无其他成员共享的供应商' : '暂无供应商') }}
         </div>
       </div>
     </aside>
@@ -909,10 +924,22 @@ async function deleteSupplier(name) {
         <!-- 备注页：与客服页备注面板 / 详情页浮窗互通的同一份备注 -->
         <div v-if="rightTab === 'note'" class="note-panel">
           <div class="editor-box">
-            <CommentInput :key="'admin-note-' + currentEntry.name" kind="supplier" :target="currentEntry.name" placeholder="写点关于这个供应商的备注，编辑后自动保存..." />
+            <CommentInput :key="'admin-note-' + currentEntry.name + '|' + currentMemberId" kind="supplier" :target="currentEntry.name" :memberId="currentMemberId" placeholder="写点关于这个供应商的备注，编辑后点保存..." />
           </div>
           <div class="others-box">
-            <OthersComments :key="'admin-others-' + currentEntry.name" kind="supplier" :target="currentEntry.name" />
+            <OthersComments :key="'admin-others-' + currentEntry.name + '|' + currentMemberId" kind="supplier" :target="currentEntry.name" :memberId="currentMemberId" />
+          </div>
+          <!-- 商品备注：直接展示该供应商下已写的商品备注，不用点进抽屉再往下滑 -->
+          <div v-if="currentGroup" class="goods-notes-box">
+            <div class="gn-title">商品备注 · {{ notedProducts.length }}</div>
+            <div v-if="!notedProducts.length" class="gn-empty">暂无商品备注（在商品详情页写过备注后会显示在这里）</div>
+            <div v-for="p in notedProducts" :key="p.offer_id" class="gn-item">
+              <div class="gn-head">
+                <span class="gn-name" :title="p.title || ''">{{ p.title || '未采集标题' }}</span>
+                <a :href="productUrl(p.offer_id)" target="_blank" class="gn-jump" @click.stop>打开商品 ↗</a>
+              </div>
+              <div class="gn-text" v-html="p.my_comment"></div>
+            </div>
           </div>
         </div>
 
@@ -1298,6 +1325,32 @@ async function deleteSupplier(name) {
   overflow: hidden;
 }
 .pane-search { padding: 10px; border-bottom: 1px solid #f2f3f5; }
+/* 「我的 / 其他」归属页签 */
+.scope-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  background: #f5f6f8;
+  border-radius: 6px;
+  padding: 2px;
+}
+.scope-tab {
+  flex: 1;
+  text-align: center;
+  font-size: 12px;
+  color: #888;
+  padding: 4px 0;
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.scope-tab.on {
+  background: #fff;
+  color: #c9975c;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+}
 .sort-toggle {
   display: flex;
   align-items: center;
@@ -1621,7 +1674,18 @@ async function deleteSupplier(name) {
 }
 
 /* 备注页 */
-.note-panel { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px; }
+.note-panel { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 10px 16px; }
+/* 备注页 · 商品备注列表 */
+.goods-notes-box { margin-top: 14px; border-top: 1px solid #f0f0f0; padding-top: 6px; }
+.gn-title { font-size: 12px; color: #888; margin: 6px 0; }
+.gn-empty { font-size: 12px; color: #bbb; padding: 6px 0; }
+.gn-item { border: 1px solid #f0f0f0; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #fcfcfc; }
+.gn-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.gn-name { flex: 1; min-width: 0; font-size: 12px; color: #333; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gn-jump { font-size: 11px; color: #c9975c; text-decoration: none; flex-shrink: 0; }
+.gn-text { font-size: 13px; color: #555; line-height: 1.6; word-break: break-all; overflow-wrap: anywhere; }
+.gn-text :deep(p) { margin: 0 0 4px; }
+.gn-text :deep(img) { max-width: 100%; }
 .editor-box {
   border: 1px solid #ebeef5;
   border-radius: 6px;
@@ -1842,7 +1906,10 @@ async function deleteSupplier(name) {
   background: #fafafa;
   border-radius: 6px;
   padding: 10px 14px;
+  word-break: break-all;
+  overflow-wrap: anywhere;
 }
+.d-comment :deep(img) { max-width: 100%; }
 .d-comment :deep(p) { margin: 0 0 4px; }
 .d-comment :deep(ul), .d-comment :deep(ol) { margin: 4px 0; padding-left: 18px; }
 .d-empty { font-size: 13px; color: #bbb; }

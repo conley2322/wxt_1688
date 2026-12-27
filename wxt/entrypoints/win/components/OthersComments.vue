@@ -7,6 +7,7 @@ import { api } from '@/utils/dataClient.js'
 const props = defineProps({
   kind: { type: String, required: true }, // 'product' | 'supplier'
   target: { type: [String, Number], required: true },
+  memberId: { type: String, default: '' }, // 供应商唯一 ID：有 ID 时按 ID 关联备注
   compact: { type: Boolean, default: false }, // 小屏顶部横向嵌入：横向卡片排列
 })
 
@@ -16,13 +17,13 @@ const loaded = ref(false)
 async function load() {
   const path = props.kind === 'product'
     ? `/api/v1/products/${encodeURIComponent(props.target)}/others`
-    : `/api/v1/suppliers/others?supplier_name=${encodeURIComponent(props.target)}`
+    : `/api/v1/suppliers/others?supplier_name=${encodeURIComponent(props.target)}${props.memberId ? '&member_id=' + encodeURIComponent(props.memberId) : ''}`
   const res = await api(path)
   list.value = res.code === 200 ? (res.data.comments || []) : []
   loaded.value = true
 }
 
-watch(() => props.target, load, { immediate: true })
+watch(() => [props.target, props.memberId], load, { immediate: true })
 
 const AVATAR_COLORS = ['#f59e0b', '#3b82f6', '#10b981', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316']
 function avatarColor(name) {
@@ -38,11 +39,11 @@ function fmtTime(iso) {
 
 <template>
   <div class="others-comments" :class="{ compact }">
-    <div v-if="list.length" class="oc-title">团队成员笔记 · {{ list.length }}</div>
-    <div v-if="!list.length && loaded" class="oc-empty">暂无团队成员笔记</div>
+    <div v-if="list.length" class="oc-title">同事备注 · {{ list.length }}</div>
+    <div v-if="!list.length && loaded" class="oc-empty">暂无同事备注</div>
 
     <div v-for="c in list" :key="c.id" class="oc-item">
-      <span class="oc-avatar" :style="{ background: avatarColor(c.nickname) }">
+      <span class="oc-avatar" :style="{ background: c.avatar_color || avatarColor(c.nickname) }">
         {{ (c.nickname || '?').slice(0, 1) }}
       </span>
       <div class="oc-body">
@@ -113,6 +114,7 @@ function fmtTime(iso) {
   color: #555;
   line-height: 1.6;
   word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .oc-text :deep(p) {
   margin: 0;

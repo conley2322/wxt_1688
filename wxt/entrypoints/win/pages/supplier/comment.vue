@@ -21,9 +21,10 @@ defineProps({ compact: { type: Boolean, default: false } })
     <div class="others-wrap" :class="{ compact }">
       <OthersComments
         v-if="store.currentSupplierName"
-        :key="'others-' + store.currentSupplierName"
+        :key="'others-' + store.currentSupplierName + '|' + store.currentSupplierMemberId"
         kind="supplier"
         :target="store.currentSupplierName"
+        :memberId="store.currentSupplierMemberId"
         :compact="compact"
       />
     </div>

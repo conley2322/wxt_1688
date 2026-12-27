@@ -93,15 +93,39 @@ function setupBusinessInfoFetch() {
   })
   try {
     browser.runtime.onMessage.addListener((msg) => {
+      if (msg?.type === 'sync-summary') {
+        const parts = []
+        if (msg.up) parts.push('上传云端：' + msg.up)
+        if (msg.down) parts.push('云端加载：' + msg.down)
+        if (!parts.length) return
+        ElNotification({
+          title: 'ALOCS 1688',
+          message: parts.join('｜'),
+          type: 'info',
+          duration: 3000,
+          position: 'top-right',
+          offset: 12,
+        })
+        return
+      }
       if (msg?.type === 'business-info-saved') {
         const info = msg.info || {}
         const name = info['公司名称'] || msg.name || ''
         const credit = info['统一社会信用代码'] || ''
+        // 已存在时说明「谁在什么时候已获取」，避免看起来像又采集了一次
+        let prefix = '已获取工商信息'
+        if (msg.cached) {
+          const m = msg.meta || {}
+          const by = m.collected_by?.name || ''
+          const ts = Number(m.collected_at) || 0
+          const at = ts ? (() => { const d = new Date(ts); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}` })() : ''
+          prefix = by && at ? `工商信息已存在（${by} 于 ${at} 已获取）` : '工商信息已存在（之前已获取）'
+        }
         ElNotification({
           title: 'ALOCS 1688',
-          message: `${msg.cached ? '工商信息已存在' : '已获取工商信息'}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
+          message: `${prefix}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`,
           type: 'success',
-          duration: 4500,
+          duration: msg.cached ? 6000 : 4500,
           position: 'top-right',
           offset: 12,
         })

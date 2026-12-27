@@ -9,8 +9,9 @@ import {
   RERANK_DEFAULTS, getRerankConfig, saveRerankConfig, isRerankConfigured, testRerankConnection,
 } from '@/utils/aiClient.js'
 import {
-  getRemoteConfig, connectAndRegister, updateNickname,
-  disconnect, saveRemoteConfig, SYNC_INTERVALS,
+  getRemoteConfig, registerAccount, loginAccount, logoutAccount, refreshMe,
+  disconnect, saveRemoteConfig, remoteApi, SYNC_INTERVALS,
+  SHARE_CATEGORIES, DEFAULT_SHARE_UPLOAD, DEFAULT_SHARE_VIEW,
 } from '@/utils/remoteClient.js'
 import { loadAdaptRules, normalizeAdaptRules, DEFAULT_ADAPT_RULES_URL } from '@/utils/adaptRules.js'
 import { DEFAULT_BLOCKED_URLS } from '@/utils/blockedUrls.js'
@@ -363,41 +364,76 @@ function onImportFile(ev) {
 }
 
 // ════════════════════════════════════
-// 服务器连接（多人共享）
+// 服务器连接（多人共享）：账号登录 + 按类别上传/查看开关
 // ════════════════════════════════════
-const connected = ref(false)
+const categories = SHARE_CATEGORIES
+const serverInput = ref('')
+const accountInput = ref('')
+const passwordInput = ref('')
+const nicknameInput = ref('')
+const authMode = ref('login')        // login=登录 | register=注册
 const connecting = ref(false)
 const syncing = ref(false)
-const serverInput = ref('')
-const nicknameInput = ref('')
+const user = ref(null)               // 已登录账号 { id, username, nickname, avatar_color, is_admin }
 const shareEnabled = ref(false)
-const multi = ref({ showOthersComments: true, showOthersViews: true, showOnListPage: true })
-const syncText = ref('尚未同步')
+const shareUpload = ref({ ...DEFAULT_SHARE_UPLOAD })
+const shareView = ref({ ...DEFAULT_SHARE_VIEW })
 const syncMode = ref('auto')
 const syncInterval = ref(5)
 const intervals = SYNC_INTERVALS
+const syncState = ref({ last_push_at: 0, last_pull_at: 0, last_error: '' })
+const syncText = computed(() => syncState.value.last_pull_at
+  ? new Date(syncState.value.last_pull_at).toLocaleString('zh-CN', { hour12: false })
+  : '尚未同步')
+
+// 管理员面板
+const adminUsers = ref([])
+const adminStats = ref(null)
+const adminSettings = ref({ amap_key: '', geo_auto_share: true, gallery_url: '', gallery_token: '' })
+const adminAmapHint = ref('')
+const adminGalleryTokenConfigured = ref(false)
+const adminLoading = ref(false)
 
 async function refreshRemote() {
   const cfg = await getRemoteConfig()
-  connected.value = !!cfg.serverAddress
   if (cfg.serverAddress) serverInput.value = cfg.serverAddress
-  nicknameInput.value = cfg.nickname
+  user.value = cfg.user
   shareEnabled.value = cfg.shareEnabled
-  multi.value = cfg.multiSettings
+  shareUpload.value = { ...cfg.shareUpload }
+  shareView.value = { ...cfg.shareView }
   syncMode.value = cfg.syncMode
   syncInterval.value = cfg.syncInterval
-  syncText.value = cfg.syncState.last_pull_at
-    ? new Date(cfg.syncState.last_pull_at).toLocaleString('zh-CN', { hour12: false })
-    : '尚未同步'
+  syncState.value = cfg.syncState
+  if (cfg.user && cfg.serverAddress && cfg.sessionToken) {
+    // 后台可能刚被设为管理员/禁用：静默刷新一次账号信息（失败忽略，沿用本地缓存）
+    try { user.value = await refreshMe() || cfg.user } catch {}
+  }
+  if (user.value?.is_admin) loadAdmin()
 }
 
-// 连接并注册
-async function onConnect() {
+// 登录 / 注册
+async function onAuthSubmit() {
   connecting.value = true
   try {
-    await connectAndRegister(serverInput.value, nicknameInput.value)
-    ElMessage.success('连接成功，已完成首次同步')
-    refreshRemote()
+    if (authMode.value === 'register') {
+      await registerAccount({
+        address: serverInput.value,
+        username: accountInput.value,
+        password: passwordInput.value,
+        nickname: nicknameInput.value,
+      })
+      ElMessage.success('注册成功，已自动登录')
+    } else {
+      await loginAccount({
+        address: serverInput.value,
+        username: accountInput.value,
+        password: passwordInput.value,
+      })
+      ElMessage.success('登录成功')
+    }
+    passwordInput.value = ''
+    await refreshRemote()
+    onManualSync()
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -405,22 +441,18 @@ async function onConnect() {
   }
 }
 
-// 修改昵称
-async function onChangeNickname() {
-  try {
-    await updateNickname(nicknameInput.value)
-    ElMessage.success('昵称已更新')
-  } catch (e) {
-    ElMessage.error(e.message)
-    refreshRemote()
-  }
+// 退出登录（保留服务器地址与本地数据）
+async function onLogout() {
+  await logoutAccount()
+  user.value = null
+  ElMessage.success('已退出登录')
+  refreshRemote()
 }
 
 // 同步方式切换：自动 / 仅手动
 async function onSyncModeChange() {
   await saveRemoteConfig({ syncMode: syncMode.value })
   ElMessage.success(syncMode.value === 'manual' ? '已切换为仅手动同步' : '已开启自动同步')
-  // 切回自动时立即同步一次，避免干等一个间隔
   if (syncMode.value === 'auto') onManualSync()
 }
 
@@ -430,16 +462,21 @@ async function onIntervalChange() {
   ElMessage.success(`同步间隔已设为 ${syncInterval.value} 分钟`)
 }
 
-// 共享同意开关
+// 共享总开关
 async function onShareChange(v) {
   await saveRemoteConfig({ shareEnabled: v })
-  ElMessage.success(v ? '已同意共享，下次同步时上传数据' : '已关闭共享')
+  ElMessage.success(v ? '已开启共享，下次同步时上传数据' : '已关闭共享')
   if (v) onManualSync()
 }
 
-// 三个他人数据展示开关
-async function saveMulti() {
-  await saveRemoteConfig({ multiSettings: { ...multi.value } })
+// 每类数据「上传给别人」开关
+async function onShareCategoryChange() {
+  await saveRemoteConfig({ shareUpload: { ...shareUpload.value } })
+}
+
+// 每类数据「查看别人」开关
+async function onViewCategoryChange() {
+  await saveRemoteConfig({ shareView: { ...shareView.value } })
 }
 
 // 立即同步（交给 background 执行）
@@ -461,13 +498,100 @@ async function onManualSync() {
 async function onDisconnect() {
   try {
     await ElMessageBox.confirm(
-      '断开后将回到单机模式，不再显示他人数据，本机数据保留。',
+      '断开后将退出登录并回到单机模式，不再显示他人数据，本机数据保留。',
       '断开连接', { type: 'warning', confirmButtonText: '断开', cancelButtonText: '取消' }
     )
   } catch { return }
   await disconnect()
+  user.value = null
   ElMessage.success('已断开连接')
   refreshRemote()
+}
+
+// ── 管理员面板 ──
+async function loadAdmin() {
+  if (adminLoading.value) return
+  adminLoading.value = true
+  try {
+    const [users, stats, settings] = await Promise.all([
+      remoteApi('/api/v1/admin/users'),
+      remoteApi('/api/v1/admin/stats'),
+      remoteApi('/api/v1/admin/settings'),
+    ])
+    adminUsers.value = users || []
+    adminStats.value = stats || null
+    adminAmapHint.value = settings?.amap_key_hint || ''
+    adminGalleryTokenConfigured.value = !!settings?.gallery_token_configured
+    adminSettings.value = {
+      amap_key: '',
+      geo_auto_share: settings?.geo_auto_share !== false,
+      gallery_url: settings?.gallery_url || '',
+      gallery_token: '',
+    }
+  } catch (e) {
+    ElMessage.error('加载管理数据失败：' + e.message)
+  } finally {
+    adminLoading.value = false
+  }
+}
+
+async function onAdminPatchUser(u, patch, confirmText) {
+  if (confirmText) {
+    try {
+      await ElMessageBox.confirm(confirmText, '确认操作', { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' })
+    } catch { return }
+  }
+  try {
+    await remoteApi('/api/v1/admin/users', 'PATCH', { user_id: u.id, ...patch })
+    ElMessage.success('已更新')
+    await loadAdmin()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function onAdminResetPassword(u) {
+  let value = ''
+  try {
+    const r = await ElMessageBox.prompt(`为账号「${u.username}」设置新密码`, '重置密码', {
+      inputPattern: /^.{4,}$/,
+      inputErrorMessage: '密码至少 4 位',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    })
+    value = r.value
+  } catch { return }
+  try {
+    await remoteApi('/api/v1/admin/users', 'PATCH', { user_id: u.id, password: value })
+    ElMessage.success('密码已重置，该用户需要重新登录')
+    await loadAdmin()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+// 切换「自动共享地理编码解析结果」（立即保存）
+async function onAdminToggleGeoShare(val) {
+  try {
+    await remoteApi('/api/v1/admin/settings', 'PUT', { geo_auto_share: !!val })
+    ElMessage.success(val ? '已开启：解析结果自动共享给团队' : '已关闭：解析结果仅在本机使用')
+  } catch (e) {
+    adminSettings.value.geo_auto_share = !val
+    ElMessage.error(e.message)
+  }
+}
+
+async function onAdminSaveSettings() {
+  try {
+    const body = { gallery_url: adminSettings.value.gallery_url }
+    if (adminSettings.value.amap_key) body.amap_key = adminSettings.value.amap_key
+    if (adminSettings.value.gallery_token) body.gallery_token = adminSettings.value.gallery_token
+    await remoteApi('/api/v1/admin/settings', 'PUT', body)
+    ElMessage.success('服务器配置已保存')
+    await loadAdmin()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
 }
 
 onMounted(async () => {
@@ -499,8 +623,8 @@ onMounted(async () => {
   await refreshRemote()
   await refreshAdaptRules()
   await refreshBlockedUrls()
-  // 未连接且昵称为空时，用个人资料昵称预填
-  if (!connected.value && !nicknameInput.value) {
+  // 注册昵称为空时，用个人资料昵称预填
+  if (!nicknameInput.value) {
     const p = await getProfile()
     if (p.nickname && p.nickname !== '我') nicknameInput.value = p.nickname
   }
@@ -781,50 +905,59 @@ async function autoSave() {
     </el-tab-pane>
 
     <el-tab-pane label="多人共享" name="sync">
-    <el-card style="margin-bottom:16px">
+    <!-- 未登录：服务器地址 + 账号密码 -->
+    <el-card v-if="!user" style="margin-bottom:16px">
       <template #header>服务器连接 · 多人共享</template>
-
-      <!-- 未连接：填写地址+昵称 -->
-      <el-form v-if="!connected" label-width="100px">
+      <el-form label-width="100px">
         <el-form-item label="服务器地址">
+          <el-input v-model="serverInput" placeholder="http://192.168.1.100:3000" style="width:320px" />
+        </el-form-item>
+        <el-form-item label="账号">
+          <el-input v-model="accountInput" placeholder="3-20 位字母、数字或下划线" style="width:220px" maxlength="20" />
+        </el-form-item>
+        <el-form-item label="密码">
           <el-input
-            v-model="serverInput"
-            placeholder="http://192.168.1.100:3000"
-            style="width:320px"
+            v-model="passwordInput"
+            type="password"
+            show-password
+            placeholder="至少 4 位"
+            style="width:220px"
+            maxlength="40"
+            @keyup.enter="onAuthSubmit"
           />
         </el-form-item>
-        <el-form-item label="我的昵称">
-          <el-input
-            v-model="nicknameInput"
-            placeholder="如：阿康"
-            style="width:200px"
-            maxlength="20"
-            @keyup.enter="onConnect"
-          />
+        <el-form-item v-if="authMode === 'register'" label="昵称">
+          <el-input v-model="nicknameInput" placeholder="显示给同事看的名字，如：阿康" style="width:220px" maxlength="20" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="connecting" @click="onConnect">连接并注册</el-button>
-          <span class="switch-desc" style="margin-left:12px">不连接即为单机模式，数据只保存在本机</span>
+          <el-button type="primary" :loading="connecting" @click="onAuthSubmit">
+            {{ authMode === 'register' ? '注册并登录' : '登录' }}
+          </el-button>
+          <el-button link type="primary" @click="authMode = authMode === 'register' ? 'login' : 'register'">
+            {{ authMode === 'register' ? '已有账号？去登录' : '没有账号？去注册' }}
+          </el-button>
+          <span class="switch-desc" style="margin-left:12px">不连接即单机模式，数据只保存在本机</span>
         </el-form-item>
       </el-form>
+    </el-card>
 
-      <!-- 已连接：状态、共享开关、他人数据开关 -->
-      <el-form v-else label-width="110px">
-        <el-form-item label="连接状态">
-          <el-tag type="success" size="small">已连接</el-tag>
-          <span style="margin-left:10px;color:#606266;font-size:13px">{{ serverInput }}</span>
-        </el-form-item>
-        <el-form-item label="我的昵称">
-          <el-input
-            v-model="nicknameInput"
-            style="width:160px"
-            maxlength="20"
-            @change="onChangeNickname"
-          />
+    <!-- 已登录：账号信息 + 同步设置 + 开关矩阵 -->
+    <el-card v-if="user" style="margin-bottom:16px">
+      <template #header>多人共享 · 账号与同步</template>
+      <el-form label-width="110px">
+        <el-form-item label="当前账号">
+          <span class="user-chip">
+            <span class="user-avatar" :style="{ background: user.avatar_color || '#8a8f99' }">{{ (user.nickname || user.username || '?').slice(0, 1) }}</span>
+            <span class="user-name">{{ user.nickname || user.username }}</span>
+            <span class="user-username">@{{ user.username }}</span>
+            <el-tag v-if="user.is_admin" type="danger" size="small" effect="plain">管理员</el-tag>
+          </span>
+          <span style="margin-left:10px;color:#909399;font-size:12px">{{ serverInput }}</span>
         </el-form-item>
         <el-form-item label="最近同步">
           <span style="color:#606266;font-size:13px">{{ syncText }}</span>
           <el-button size="small" style="margin-left:12px" :loading="syncing" @click="onManualSync">立即同步</el-button>
+          <span v-if="syncState.last_error" class="sync-error">上次同步失败：{{ syncState.last_error }}</span>
         </el-form-item>
         <el-form-item label="同步方式">
           <el-radio-group v-model="syncMode" @change="onSyncModeChange">
@@ -841,31 +974,124 @@ async function autoSave() {
 
         <el-divider content-position="left">数据共享</el-divider>
         <el-form-item label="共享我的数据">
-          <el-switch
-            v-model="shareEnabled"
-            active-text="同意共享"
-            inactive-text="不共享"
-            @change="onShareChange"
-          />
-          <div class="switch-desc">同意后，我的笔记与浏览/出现流水将上传服务器、团队可见；不共享也能查看他人数据</div>
+          <el-switch v-model="shareEnabled" active-text="开启共享" inactive-text="不共享" @change="onShareChange" />
+          <div class="switch-desc">总开关：开启后按下方「上传给别人」勾选的类别上传到服务器；不开启也能查看别人的数据，单机功能不受影响</div>
         </el-form-item>
 
-        <el-divider content-position="left">他人数据展示</el-divider>
-        <el-form-item label="他人笔记">
-          <el-switch v-model="multi.showOthersComments" @change="saveMulti" />
-          <div class="switch-desc">商品/供应商详情中显示其他人的笔记</div>
-        </el-form-item>
-        <el-form-item label="他人浏览数量">
-          <el-switch v-model="multi.showOthersViews" @change="saveMulti" />
-          <div class="switch-desc">数据页显示其他人的浏览、出现次数</div>
-        </el-form-item>
-        <el-form-item label="列表页显示">
-          <el-switch v-model="multi.showOnListPage" @change="saveMulti" />
-          <div class="switch-desc">1688 搜索/店铺列表卡片上显示其他人的笔记与数量</div>
-        </el-form-item>
+        <el-table :data="categories" size="small" class="share-table">
+          <el-table-column label="数据类别" min-width="180">
+            <template #default="{ row }">
+              <div class="share-cat-name">{{ row.label }}</div>
+              <div class="share-cat-desc">{{ row.desc }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="上传给别人" width="120" align="center">
+            <template #default="{ row }">
+              <el-switch v-model="shareUpload[row.key]" :disabled="!shareEnabled" @change="onShareCategoryChange" />
+            </template>
+          </el-table-column>
+          <el-table-column label="查看别人" width="120" align="center">
+            <template #default="{ row }">
+              <el-switch v-model="shareView[row.key]" @change="onViewCategoryChange" />
+            </template>
+          </el-table-column>
+        </el-table>
 
-        <el-form-item>
+        <el-form-item style="margin-top:16px">
+          <el-button plain @click="onLogout">退出登录</el-button>
           <el-button type="danger" plain @click="onDisconnect">断开连接（回到单机模式）</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    </el-tab-pane>
+
+    <!-- 管理员：独立一级菜单（仅管理员可见）：成员管理 / 服务器配置 / 数据概览 -->
+    <el-tab-pane v-if="user && user.is_admin" label="管理员" name="admin">
+    <el-card style="margin-bottom:16px">
+      <template #header>
+        <div class="admin-head">
+          <span>服务器管理（管理员）</span>
+          <el-button size="small" :loading="adminLoading" @click="loadAdmin">刷新数据</el-button>
+        </div>
+      </template>
+
+      <div v-if="adminStats" class="admin-stats">
+        <span>版本号 <b>{{ adminStats.rev }}</b></span>
+        <span>数据库 <b>{{ adminStats.db_mb }} MB</b></span>
+        <span>成员 <b>{{ adminStats.counts?.users ?? 0 }}</b></span>
+        <span>商品 <b>{{ adminStats.counts?.products ?? 0 }}</b></span>
+        <span>备注 <b>{{ adminStats.counts?.comments ?? 0 }}</b></span>
+        <span>供应商 <b>{{ adminStats.counts?.suppliers ?? 0 }}</b></span>
+        <span>浏览流水 <b>{{ adminStats.counts?.view_records ?? 0 }}</b></span>
+      </div>
+
+      <el-table :data="adminUsers" size="small" class="share-table">
+        <el-table-column label="成员" min-width="170">
+          <template #default="{ row }">
+            <span class="user-chip">
+              <span class="user-avatar small" :style="{ background: row.avatar_color || '#8a8f99' }">{{ (row.nickname || row.username || '?').slice(0, 1) }}</span>
+              <span>{{ row.nickname || row.username }}</span>
+              <span class="user-username">@{{ row.username }}</span>
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_admin" type="danger" size="small" effect="plain">管理员</el-tag>
+            <el-tag v-if="row.disabled" type="info" size="small">已禁用</el-tag>
+            <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="320">
+          <template #default="{ row }">
+            <el-button size="small" @click="onAdminResetPassword(row)">重置密码</el-button>
+            <el-button
+              size="small"
+              v-if="!row.is_admin"
+              @click="onAdminPatchUser(row, { is_admin: true }, `将「${row.username}」设为管理员？`)"
+            >设为管理员</el-button>
+            <el-button
+              size="small"
+              v-else
+              @click="onAdminPatchUser(row, { is_admin: false }, `取消「${row.username}」的管理员身份？`)"
+            >取消管理员</el-button>
+            <el-button
+              size="small"
+              :type="row.disabled ? 'success' : 'warning'"
+              plain
+              @click="onAdminPatchUser(row, { disabled: !row.disabled }, row.disabled ? `恢复「${row.username}」的账号？` : `禁用「${row.username}」？禁用后无法登录与同步`)"
+            >{{ row.disabled ? '启用' : '禁用' }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <el-form label-width="110px" style="margin-top:16px">
+        <el-form-item label="高德 Key">
+          <el-input v-model="adminSettings.amap_key" placeholder="留空则不修改" style="width:320px" />
+          <span class="switch-desc" style="margin-left:10px">{{ adminAmapHint ? `当前已配置（${adminAmapHint}）` : '尚未配置' }}</span>
+          <div class="switch-desc">配置后由服务器代理地理编码，Key 不下发到客户端</div>
+        </el-form-item>
+        <el-form-item label="自动共享解析">
+          <el-switch v-model="adminSettings.geo_auto_share" @change="onAdminToggleGeoShare" />
+          <span class="switch-desc" style="margin-left:10px">
+            开启后，成员解析的地理编码结果自动共享给团队（其他成员同步后直接可用）；关闭则只在各自本机使用
+          </span>
+        </el-form-item>
+        <el-form-item label="图库地址">
+          <el-input v-model="adminSettings.gallery_url" placeholder="粘贴图片上传的图库接口地址" style="width:420px" />
+        </el-form-item>
+        <el-form-item label="图库 Token">
+          <el-input
+            v-model="adminSettings.gallery_token"
+            type="password"
+            show-password
+            :placeholder="adminGalleryTokenConfigured ? '留空则不修改' : '图库访问令牌（可选）'"
+            style="width:320px"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="adminLoading" @click="onAdminSaveSettings">保存服务器配置</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -1199,4 +1425,25 @@ async function autoSave() {
 .cso-name { font-size: 14px; font-weight: 600; color: #303133; margin-bottom: 4px; }
 .cso-desc { font-size: 12px; color: #909399; line-height: 1.5; }
 .chart-style-tip { margin-top: 12px; }
+
+/* 多人共享：账号信息 / 开关矩阵 / 管理员面板 */
+.user-chip { display: inline-flex; align-items: center; gap: 6px; }
+.user-avatar {
+  width: 24px; height: 24px; border-radius: 50%; color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 600; flex-shrink: 0;
+}
+.user-avatar.small { width: 20px; height: 20px; font-size: 11px; }
+.user-name { font-size: 13px; color: #303133; font-weight: 600; }
+.user-username { font-size: 12px; color: #909399; }
+.sync-error { margin-left: 12px; font-size: 12px; color: #f56c6c; }
+.share-table { border: 1px solid #f0f0f0; border-radius: 6px; }
+.share-cat-name { font-size: 13px; color: #303133; }
+.share-cat-desc { font-size: 11px; color: #909399; line-height: 1.4; margin-top: 2px; }
+.admin-head { display: flex; align-items: center; justify-content: space-between; }
+.admin-stats {
+  display: flex; flex-wrap: wrap; gap: 8px 18px;
+  font-size: 12px; color: #606266; margin-bottom: 12px;
+}
+.admin-stats b { color: #303133; }
 </style>

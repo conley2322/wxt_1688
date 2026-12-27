@@ -149,7 +149,7 @@ export const useAppStore = defineStore('app', () => {
    */
   async function checkUpdate() {
     try {
-      const stored = await browser.storage.local.get(['serverAddress', 'token'])
+      const stored = await browser.storage.local.get(['serverAddress', 'sessionToken'])
       if (!stored.serverAddress) {
         console.log('[appStore] 未配置服务器地址，跳过更新检查')
         return
@@ -157,8 +157,8 @@ export const useAppStore = defineStore('app', () => {
 
       const url = `${stored.serverAddress}/api/v1/updates/latest-version`
       const headers = { 'Content-Type': 'application/json' }
-      if (stored.token) {
-        headers['Authorization'] = `Bearer ${stored.token}`
+      if (stored.sessionToken) {
+        headers['x-session-token'] = stored.sessionToken
       }
 
       const res = await fetch(url, { headers })

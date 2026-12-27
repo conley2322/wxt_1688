@@ -2,9 +2,13 @@
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../utils/useApi.js'
+import { getRemoteConfig, remoteApi, syncOnce } from '@/utils/remoteClient.js'
 
 const loading = ref(true)
 const saving = ref(false)
+// 已登录服务器账号：资料以云端账号为准；未登录则沿用单机本机资料
+const loggedIn = ref(false)
+const serverAddress = ref('')
 const user = reactive({
   id: null,
   username: '',
@@ -39,8 +43,32 @@ onMounted(async () => {
   await loadProfile()
 })
 
+function applyAccount(acc = {}) {
+  user.id = acc.id ?? null
+  user.username = acc.username || acc.nickname || ''
+  user.nickname = acc.nickname || acc.username || ''
+  user.avatar_color = acc.avatar_color || null
+  user.role = acc.is_admin ? 'admin' : 'user'
+  if (acc.avatar_color) customColor.value = acc.avatar_color
+}
+
 async function loadProfile() {
   try {
+    const cfg = await getRemoteConfig()
+    serverAddress.value = cfg.serverAddress || ''
+    if (cfg.sessionToken && cfg.user) {
+      loggedIn.value = true
+      applyAccount(cfg.user)
+      // 拉一次云端最新账号资料（含管理员标记）并回写本机
+      try {
+        const me = await remoteApi('/api/v1/auth/me')
+        if (me) {
+          applyAccount(me)
+          await browser.storage.local.set({ serverUser: me })
+        }
+      } catch {}
+      return
+    }
     // 单机版：本地只有一个用户资料，直接取第一个
     const res = await api('/api/v1/users?page_size=100', 'GET')
     if (res.code === 200 && res.data.length > 0) {
@@ -55,7 +83,38 @@ async function loadProfile() {
   }
 }
 
+// 账号资料变更后：更新本机登录信息 + 本机资料 + 本地档案里的采集人名字，并立即同步一次
+async function afterAccountChanged(patch = {}) {
+  if (!patch.nickname && !patch.avatar_color) return
+  const { serverUser } = await browser.storage.local.get('serverUser')
+  await browser.storage.local.set({ serverUser: { ...(serverUser || {}), ...patch, id: user.id ?? serverUser?.id } })
+  try {
+    const body = {}
+    if (patch.nickname) body.nickname = patch.nickname
+    if (patch.avatar_color) body.avatar_color = patch.avatar_color
+    await api('/api/v1/users/profile', 'PUT', body)
+  } catch {}
+  if (patch.nickname) {
+    try {
+      await api('/api/v1/profile/update-collector-name', 'POST', { id: String(user.id ?? serverUser?.id ?? ''), name: patch.nickname })
+    } catch {}
+  }
+  // 同步一次：pull 带回全队最新昵称/头像色，刷新快照里各处显示（同时把自己的新资料推给团队）
+  try { await syncOnce() } catch {}
+}
+
 async function saveColor(color) {
+  if (loggedIn.value) {
+    try {
+      const res = await remoteApi('/api/v1/auth/me', 'PATCH', { avatar_color: color })
+      user.avatar_color = res?.avatar_color || color
+      await afterAccountChanged({ avatar_color: user.avatar_color })
+      ElMessage.success('头像颜色已更新（云端已同步）')
+    } catch (e) {
+      ElMessage.error(e.message || '保存失败')
+    }
+    return
+  }
   try {
     const res = await api('/api/v1/users/profile', 'PUT', { avatar_color: color })
     if (res.code === 200) {
@@ -94,6 +153,17 @@ function onNativeColorPick(e) {
 async function saveProfile() {
   saving.value = true
   try {
+    if (loggedIn.value) {
+      const nickname = String(user.nickname || '').trim()
+      if (!nickname) { ElMessage.warning('请输入昵称'); return }
+      const res = await remoteApi('/api/v1/auth/me', 'PATCH', { nickname })
+      if (res) {
+        user.nickname = res.nickname || nickname
+        await afterAccountChanged({ nickname: user.nickname })
+        ElMessage.success('保存成功（云端已同步）')
+      }
+      return
+    }
     const res = await api('/api/v1/users/profile', 'PUT', { username: user.nickname, email: user.email || '' })
     if (res.code === 200) {
       ElMessage.success('保存成功')
@@ -102,7 +172,7 @@ async function saveProfile() {
       ElMessage.error(res.message || '保存失败')
     }
   } catch (e) {
-    ElMessage.error('保存失败')
+    ElMessage.error(e.message || '保存失败')
   } finally {
     saving.value = false
   }
@@ -147,6 +217,8 @@ async function changePassword() {
         <div class="hero-info">
           <div class="hero-name">{{ user.nickname || user.username }}</div>
           <div class="hero-meta">
+            <span v-if="loggedIn" class="hero-account">@{{ user.username }}<template v-if="serverAddress"> · {{ serverAddress }}</template></span>
+            <span v-else class="hero-account">单机模式（未登录服务器）</span>
             <el-tag :type="user.role === 'admin' ? 'warning' : 'info'" size="small">
               {{ user.role === 'admin' ? '管理员' : '普通用户' }}
             </el-tag>
@@ -213,7 +285,14 @@ async function changePassword() {
             <el-form-item label="昵称">
               <el-input v-model="user.nickname" placeholder="请输入昵称" maxlength="12" />
             </el-form-item>
-            <el-form-item label="邮箱">
+            <el-form-item v-if="loggedIn" label="账号">
+              <span class="account-text">@{{ user.username }}</span>
+              <span class="account-tip">（登录账号不可修改）</span>
+            </el-form-item>
+            <el-form-item v-if="loggedIn" label="服务器">
+              <span class="account-text">{{ serverAddress }}</span>
+            </el-form-item>
+            <el-form-item v-if="!loggedIn" label="邮箱">
               <el-input v-model="user.email" placeholder="请输入邮箱地址" />
             </el-form-item>
             <el-form-item>
@@ -254,7 +333,10 @@ async function changePassword() {
 .hero-info { min-width: 0; }
 .hero-name { font-size: 20px; font-weight: 700; color: #1a1a2e; margin-bottom: 6px; }
 .hero-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.hero-account { font-size: 13px; color: #667; word-break: break-all; }
 .hero-date { font-size: 13px; color: #999; }
+.account-text { font-size: 13px; color: #333; }
+.account-tip { font-size: 12px; color: #aaa; margin-left: 8px; }
 
 /* ── 卡片 ── */
 .profile-card {

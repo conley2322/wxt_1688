@@ -132,6 +132,7 @@ export default defineBackground(() => {
               cached: true,
               memberId: key,
               info: existingBiz,
+              meta: res?.data?.business_info_meta || null,
               name: existingBiz['公司名称'] || res?.data?.name || '',
             }).catch(() => {})
           } catch {}
@@ -165,11 +166,15 @@ export default defineBackground(() => {
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'local-api') {
-      handle(message.path, message.method, message.body).then(sendResponse)
+      handle(message.path, message.method, message.body).then(resp => {
+        // 本地产生了新数据（写操作）→ 约 20 秒后自动同步上传，无需手动点「立即同步」
+        if (String(message.method || 'GET').toUpperCase() !== 'GET') schedulePushSync()
+        sendResponse(resp)
+      })
       return true // 保持异步响应通道
     }
     if (message?.type === 'remote-sync') {
-      safeSync().then(data => sendResponse({ code: 200, data }))
+      safeSync(true).then(data => sendResponse({ code: 200, data }))
         .catch(e => sendResponse({ code: 500, message: e.message }))
       return true
     }
@@ -205,6 +210,8 @@ export default defineBackground(() => {
     }
     // 工厂名片页解析落库完成：通知发起页弹提示 + 关闭隐藏标签页
     if (message?.type === 'factory-info-done') {
+      // 采集完成立即同步上传云端（不等定时同步），其他电脑随后以云端较新档案为准
+      safeSync()
       const mid = message.memberId || message.loginId || ''
       if (mid) {
         factoryInfoInflight.delete(mid)
@@ -235,6 +242,8 @@ export default defineBackground(() => {
     }
     // 工商信息页解析落库完成：通知发起页弹右上角提示 + 关闭隐藏标签页
     if (message?.type === 'business-info-done') {
+      // 采集完成立即同步上传云端（不等定时同步），其他电脑随后以云端较新档案为准
+      safeSync()
       const mid = message.memberId || message.loginId || ''
       if (mid) {
         businessInfoInflight.delete(mid)
@@ -310,14 +319,34 @@ export default defineBackground(() => {
     safeSync()
   }
 
+  // 写操作触发的自动上传节流：20 秒内最多触发一次同步（不会因频繁计时/浏览反复打同步）
+  let pushTimer = null
+  function schedulePushSync() {
+    if (pushTimer) return
+    pushTimer = setTimeout(() => { pushTimer = null; autoSyncIfEnabled() }, 20000)
+  }
+
+  // 打开 1688 页面时自动增量同步一次（60 秒节流）：进入页面即可看到同事最新数据，无需手动点同步
+  let lastPageSyncAt = 0
+  browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== 'complete') return
+    const url = tab?.url || ''
+    if (!/^https?:\/\/([a-z0-9-]+\.)*1688\.com\//i.test(url)) return
+    const now = Date.now()
+    if (now - lastPageSyncAt < 60000) return
+    lastPageSyncAt = now
+    autoSyncIfEnabled()
+  })
+
   let syncing = false
-  async function safeSync() {
+  async function safeSync(throwOnError = false) {
     if (syncing) return null
     syncing = true
     try {
       return await syncOnce()
     } catch (e) {
       console.warn('[remote-sync]', e.message)
+      if (throwOnError) throw e
       return null
     } finally {
       syncing = false

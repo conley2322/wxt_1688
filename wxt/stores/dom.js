@@ -7,24 +7,20 @@ export const useDomStore = defineStore('dom', () => {
     isLoginPage: true,
   });
 
-  // 从页面提取 1688 会员 ID
+  // 从页面内嵌数据提取卖家（供应商）的 b2b memberId。
+  // 注意：页面里通用的 "memberId":"b2b-..." 可能是当前登录买家，不能当卖家 ID；
+  // 只认卖家字段（口径与 win-content.content.js 的 extractSellerIds 一致）。
+  // 一个供应商一个唯一 ID，备注、档案都按它关联。
   function extractMemberId() {
     try {
-      // 从 offer 详情页的 data 属性提取
-      const el = document.querySelector('[data-offer-id]')
-      if (el) {
-        const memberId = el.getAttribute('data-member-id') || el.getAttribute('data-memberid')
-        if (memberId) return memberId
-      }
-      // 从 URL 参数提取
-      const urlParams = new URLSearchParams(window.location.search)
-      const fromUrl = urlParams.get('memberId') || urlParams.get('member_id')
-      if (fromUrl) return fromUrl
-      // 从页面 script 中提取
       const scripts = document.querySelectorAll('script')
       for (const s of scripts) {
-        const match = s.textContent?.match(/["']memberId["']\s*:\s*["']([^"']+)["']/)
-        if (match) return match[1]
+        const txt = s.textContent || ''
+        if (!txt.includes('b2b-')) continue
+        const match = txt.match(/"sellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+          || txt.match(/"frontSellerMemberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+          || txt.match(/"sellerModel"\s*:\s*\{[^}]*"memberId"\s*:\s*"(b2b-[a-z0-9]+)"/i)
+        if (match && match[1]) return match[1]
       }
     } catch { }
     return ''

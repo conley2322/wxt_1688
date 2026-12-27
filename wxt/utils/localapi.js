@@ -8,6 +8,8 @@ import { filterChatForAi, classifyChat, formatChatTranscript } from './chatFilte
 import { retrieveSuppliers, invalidateAiIndex } from './aiSearch.js'
 import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUpdates.js'
 import { cleanAddress, cleanArchiveInfo } from './address.js'
+import { addCommentTombstone, getRemoteConfig, syncOnce, remoteApi, announcePageSync } from './remoteClient.js'
+import { mergeSupplierLocal } from './supplierLocalMerge.js'
 
 const DAY = 86400000
 
@@ -37,12 +39,14 @@ const ADDRESS_SOURCE_LABELS = {
 }
 async function resolveCollector() {
   try {
-    const stored = await browser.storage.local.get(['token', 'nickname'])
-    const name = String(stored.nickname || '').trim()
-    if (stored.token || name) {
-      const fallback = name || (await me())?.nickname || '我'
-      return { id: String(stored.token || 'local'), name: fallback }
+    const stored = await browser.storage.local.get(['serverUser', 'sessionToken', 'nickname'])
+    // 已登录服务器账号：以账号 user_id 作为采集人标识（多人贡献者聚合按此匹配）
+    const u = stored.serverUser
+    if (u && u.id != null && stored.sessionToken) {
+      return { id: String(u.id), name: u.nickname || u.username || '我' }
     }
+    const name = String(stored.nickname || '').trim()
+    if (name) return { id: 'local', name }
   } catch {}
   const p = await me().catch(() => null)
   return { id: 'local', name: p?.nickname || '我' }
@@ -69,13 +73,33 @@ function broadcastCommentChanged(kind, target, memberId) {
   try {
     browser.storage.local.set({ __commentChanged: { kind, target: target || '', memberId: memberId || '', ts: Date.now() } })
   } catch {}
+  scheduleRemoteSync()
+}
+
+// 备注保存/删除后延迟触发一次同步（防抖）：同事与其他设备能尽快看到最新备注，
+// 不必等自动同步间隔或手动点「立即同步」
+let remoteSyncTimer = null
+function scheduleRemoteSync() {
+  if (remoteSyncTimer) clearTimeout(remoteSyncTimer)
+  remoteSyncTimer = setTimeout(async () => {
+    remoteSyncTimer = null
+    try {
+      const cfg = await getRemoteConfig()
+      if (!cfg.shareEnabled || cfg.shareUpload.comments === false) return
+      await syncOnce()
+    } catch {}
+  }, 2000)
 }
 
 // ── 查询辅助 ──
-// 一条供应商备注是否属于该供应商：memberId 相同 / 名字相近（sameSupplierName）/ 命中历史别名
+// 一条供应商备注是否属于该供应商：
+// 1) 双方都有供应商 memberId（唯一 ID）时，只认 ID 相同——一个供应商一个 ID，不能靠名称相近
+// 2) 任一方没有 ID（历史数据 / 没有 ID 来源的页面）时，才退回名称/历史别名兜底
 function isSupplierCommentOf(c, target, memberId) {
   if (!c || c.kind !== 'supplier') return false
-  if (memberId && c.member_id && c.member_id === memberId) return true
+  const cid = String(c.member_id || '').trim()
+  const mid = String(memberId || '').trim()
+  if (cid && mid) return cid === mid
   if (sameSupplierName(c.target, target)) return true
   return Array.isArray(c.aliases) && c.aliases.some(a => sameSupplierName(a, target))
 }
@@ -153,18 +177,62 @@ async function upsertProduct(offer_id, title, main_img_url, supplier_name) {
 async function purgeProduct(offer_id) {
   await db.deleteWhere('view_records', r => r.offer_id === offer_id)
   await db.deleteWhere('appear_records', r => r.offer_id === offer_id)
-  await db.deleteWhere('comments', c => c.kind === 'product' && c.target === offer_id)
+  const cmts = (await db.all('comments')).filter(c => c.kind === 'product' && c.target === offer_id)
+  for (const c of cmts) await deleteComment(c)
   await db.delete('products', offer_id)
+}
+
+// 删除备注并记录删除墓碑：开启共享后同步给服务器，其他人的列表里也会消失
+async function deleteComment(c) {
+  if (!c || !c.id) return
+  await db.delete('comments', c.id)
+  try { await addCommentTombstone(c) } catch {}
 }
 
 // ════════════════════════════════════
 // 远程（他人）数据合并辅助
 // ════════════════════════════════════
-const DEFAULT_MULTI_VIEW = { showOthersComments: true, showOthersViews: true, showOnListPage: true }
-
+// 多人共享的「查看别人」开关（按数据类别独立控制，查看不依赖是否上传自己的数据）
 async function getMultiSettings() {
-  const { multiSettings } = await browser.storage.local.get('multiSettings')
-  return { ...DEFAULT_MULTI_VIEW, ...(multiSettings || {}) }
+  const s = await browser.storage.local.get(['shareView', 'serverAddress', 'sessionToken'])
+  const view = s.shareView || {}
+  const connected = !!(s.serverAddress && s.sessionToken)
+  return {
+    connected,
+    showOthersComments: connected && view.comments !== false,
+    showOthersViews: connected && view.flow !== false,
+    showOnListPage: connected && (view.comments !== false || view.flow !== false),
+  }
+}
+
+// 当前登录账号的用户 ID（用于从远端快照里排除自己，避免和本地数据重复）
+async function getSelfUserId() {
+  const { serverUser, sessionToken } = await browser.storage.local.get(['serverUser', 'sessionToken'])
+  return serverUser && sessionToken && serverUser.id != null ? String(serverUser.id) : ''
+}
+
+// 云端优先：已登录时按 名称 / 会员ID / 登录名 从服务器拉取供应商档案，
+// 按子块采集时间取较新写回本地（云端有就用云端的较新数据，本地较新的块保留），返回合并后的本地记录
+async function pullCloudSupplier(params = {}) {
+  try {
+    const qs = new URLSearchParams()
+    if (params.name) qs.set('name', params.name)
+    if (params.memberId) qs.set('memberId', params.memberId)
+    if (params.loginId) qs.set('loginId', params.loginId)
+    if (![...qs.keys()].length) return null
+    const cloud = await remoteApi('/api/v1/suppliers/detail?' + qs.toString())
+    if (!cloud || !cloud.name) return null
+    const local = await db.get('suppliers', cloud.name)
+    const merged = mergeSupplierLocal(local, cloud)
+    if (merged) {
+      await db.put('suppliers', merged)
+      // 云端有更新的档案并已合并到本地 → 右上角提示来源
+      announcePageSync({ down: '档案 1' })
+    }
+    return merged || local || null
+  } catch {
+    return null
+  }
 }
 
 // 远程评论的时间可能是数字时间戳或 ISO 字符串，统一转毫秒数
@@ -173,48 +241,202 @@ function commentTime(c) {
   return typeof v === 'number' ? v : new Date(v).getTime()
 }
 
+// 远端快照拆分（新格式按 id 存对象；兼容旧版数组 + clients 结构）
+function snapshotLists(snap) {
+  if (!snap) return { views: [], appears: [], comments: [], users: {} }
+  if (Array.isArray(snap.view_records) || Array.isArray(snap.clients)) {
+    const users = {}
+    for (const c of snap.clients || []) {
+      users[String(c.token)] = { id: c.token, nickname: c.nickname || '匿名', avatar_color: c.avatar_color || '#8a8f99' }
+    }
+    return {
+      views: (snap.view_records || []).map(r => ({ ...r, user_id: r.token, is_self: false })),
+      appears: (snap.appear_records || []).map(r => ({ ...r, user_id: r.token, is_self: false })),
+      comments: (snap.comments || []).map(c => ({ ...c, user_id: c.token, is_self: false })),
+      users,
+    }
+  }
+  return {
+    views: Object.values(snap.view_records || {}),
+    appears: Object.values(snap.appear_records || {}),
+    comments: Object.values(snap.comments || {}),
+    users: snap.users || {},
+  }
+}
+
+function isOtherRow(row, selfId) {
+  if (!row || row.is_self) return false
+  if (!selfId) return true
+  return String(row.user_id ?? row.token ?? '') !== String(selfId)
+}
+
+// 远端评论补齐展示字段（昵称 / 头像颜色 / 作者标识）
+function commentView(c, users) {
+  const u = users[String(c.user_id)] || {}
+  return {
+    ...c,
+    // 昵称/头像色优先用快照里的最新用户资料（成员改资料后同步即可生效），再退回评论行里的旧值
+    nickname: u.nickname || c.nickname || '匿名',
+    avatar_color: u.avatar_color || c.avatar_color || '#8a8f99',
+    token: c.user_id != null ? String(c.user_id) : (c.token || ''),
+  }
+}
+
 // 商品维度他人数据（评论按最近更新降序）
-function othersForProduct(snap, offer_id, selfToken) {
+function othersForProduct(snap, offer_id, selfId) {
   if (!snap) return { view_count: 0, appear_count: 0, comments: [] }
-  const view_count = snap.view_records.filter(
-    r => r.offer_id === offer_id && r.token !== selfToken
-  ).length
-  const appear_count = snap.appear_records.filter(
-    r => r.offer_id === offer_id && r.token !== selfToken
-  ).length
-  const comments = snap.comments
-    .filter(c => c.kind === 'product' && c.target === String(offer_id) && c.token !== selfToken)
+  const { views, appears, comments, users } = snapshotLists(snap)
+  const view_count = views.filter(r => r.offer_id === String(offer_id) && isOtherRow(r, selfId)).length
+  const appear_count = appears.filter(r => r.offer_id === String(offer_id) && isOtherRow(r, selfId)).length
+  const list = comments
+    .filter(c => c.kind === 'product' && c.target === String(offer_id) && isOtherRow(c, selfId))
+    .map(c => commentView(c, users))
     .sort((a, b) => commentTime(b) - commentTime(a))
-  return { view_count, appear_count, comments }
+  return { view_count, appear_count, comments: list }
 }
 
 // 供应商维度他人笔记
-function othersForSupplier(snap, name, selfToken) {
+function othersForSupplier(snap, name, selfId, memberId = '') {
   if (!snap) return { comments: [] }
-  const comments = snap.comments
-    .filter(c => c.kind === 'supplier' && c.target === name && c.token !== selfToken)
+  const { comments, users } = snapshotLists(snap)
+  const list = comments
+    .filter(c => !c.merged_into && isOtherRow(c, selfId) && supplierCommentMatches(c, name, memberId))
+    .map(c => commentView(c, users))
     .sort((a, b) => commentTime(b) - commentTime(a))
-  return { comments }
+  return { comments: list }
+}
+
+// 供应商备注是否属于该供应商（与编辑器一致：有 ID 认 ID，无 ID 才用名称/别名兜底）
+function supplierCommentMatches(c, target, memberId) {
+  if (!c || c.kind !== 'supplier') return false
+  const cid = String(c.member_id || '').trim()
+  const mid = String(memberId || '').trim()
+  if (cid && mid) return cid === mid
+  if (c.target === target || sameSupplierName(c.target, target)) return true
+  return Array.isArray(c.aliases) && c.aliases.some(a => a === target || sameSupplierName(a, target))
 }
 
 // 商品近 30 天他人每日聚合（与 stats 本地 daily 对齐）
-function othersDailyForProduct(snap, offer_id, selfToken) {
+function othersDailyForProduct(snap, offer_id, selfId) {
   const daily = []
   const today = new Date(); today.setHours(0, 0, 0, 0)
-  const views = snap
-    ? snap.view_records.filter(r => r.offer_id === offer_id && r.token !== selfToken)
-    : []
-  const appears = snap
-    ? snap.appear_records.filter(r => r.offer_id === offer_id && r.token !== selfToken)
-    : []
+  const { views, appears } = snapshotLists(snap)
+  const others = views.filter(r => r.offer_id === offer_id && isOtherRow(r, selfId))
+  const otherAppears = appears.filter(r => r.offer_id === offer_id && isOtherRow(r, selfId))
   for (let i = 29; i >= 0; i--) {
     const dayStart = today.getTime() - i * DAY
     daily.push({
-      view: views.filter(v => v.viewed_at >= dayStart && v.viewed_at < dayStart + DAY).length,
-      appear: appears.filter(v => v.appeared_at >= dayStart && v.appeared_at < dayStart + DAY).length,
+      view: others.filter(v => v.viewed_at >= dayStart && v.viewed_at < dayStart + DAY).length,
+      appear: otherAppears.filter(v => v.appeared_at >= dayStart && v.appeared_at < dayStart + DAY).length,
     })
   }
   return daily
+}
+
+// ── 看过的人聚合（box 卡片重叠头像）──
+function aggregateProductViewers({ snap, offer_id, self, localViews, includeOthers = true }) {
+  const map = new Map()
+  const order = []
+  const add = (key, info, ts) => {
+    if (!key) return
+    let item = map.get(key)
+    if (!item) {
+      item = {
+        user_id: info.user_id,
+        nickname: info.nickname || '匿名',
+        avatar_color: info.avatar_color || '#8a8f99',
+        is_self: !!info.is_self,
+        view_count: 0,
+        last_viewed_at: 0,
+      }
+      map.set(key, item)
+      order.push(key)
+    }
+    item.view_count++
+    if (ts && ts > item.last_viewed_at) item.last_viewed_at = ts
+  }
+  const selfKey = self?.id ? String(self.id) : 'local'
+  if (includeOthers) {
+    const { views, users } = snapshotLists(snap)
+    for (const r of views) {
+      if (r.offer_id !== String(offer_id)) continue
+      const uid = String(r.user_id ?? r.token ?? '')
+      if (!uid || r.is_self || uid === selfKey) continue
+      const u = users[uid] || {}
+      add(uid, {
+        user_id: r.user_id ?? uid,
+        nickname: u.nickname || r.nickname,
+        avatar_color: u.avatar_color || r.avatar_color,
+      }, r.viewed_at)
+    }
+  }
+  for (const r of localViews) add(selfKey, { user_id: self?.id || 'local', nickname: self?.nickname, avatar_color: self?.avatar_color }, r.viewed_at)
+  return order.map(k => map.get(k))
+    .sort((a, b) => Number(b.is_self) - Number(a.is_self) || b.last_viewed_at - a.last_viewed_at)
+}
+
+// 看过某供应商任意商品的人 + 采集过档案的人（box 卡片底部供应商行右侧重叠头像）
+function aggregateSupplierViewers({ snap, supplierName, self, localRecords, localProducts, includeOthers = true }) {
+  const map = new Map()
+  const order = []
+  const add = (key, info, ts) => {
+    if (!key) return
+    let item = map.get(key)
+    if (!item) {
+      item = {
+        user_id: info.user_id,
+        nickname: info.nickname || '匿名',
+        avatar_color: info.avatar_color || '#8a8f99',
+        is_self: !!info.is_self,
+        actions: ['viewed'],
+        view_count: 0,
+        last_at: 0,
+      }
+      map.set(key, item)
+      order.push(key)
+    }
+    item.view_count++
+    if (ts && ts > item.last_at) item.last_at = ts
+  }
+  const selfKey = self?.id ? String(self.id) : 'local'
+  const offerSupplier = {}
+  if (includeOthers) {
+    for (const p of Object.values(snap?.products || {})) offerSupplier[p.offer_id] = p.supplier_name || ''
+  }
+  for (const p of localProducts) if (!offerSupplier[p.offer_id]) offerSupplier[p.offer_id] = p.supplier_name || ''
+  const belongs = (offer_id) => {
+    const nm = offerSupplier[offer_id]
+    return !!nm && (nm === supplierName || sameSupplierName(nm, supplierName))
+  }
+  if (includeOthers) {
+    const { views, users } = snapshotLists(snap)
+    for (const r of views) {
+      const uid = String(r.user_id ?? r.token ?? '')
+      if (!uid || r.is_self || uid === selfKey) continue
+      if (!belongs(r.offer_id)) continue
+      const u = users[uid] || {}
+      add(uid, { user_id: r.user_id ?? uid, nickname: u.nickname || r.nickname, avatar_color: u.avatar_color || r.avatar_color }, r.viewed_at)
+    }
+    let contrib = snap?.suppliers?.[supplierName]?.contributors || []
+    if (!contrib.length && snap?.suppliers) {
+      for (const [nm, s] of Object.entries(snap.suppliers)) {
+        if (nm === supplierName || sameSupplierName(nm, supplierName)) { contrib = s.contributors || []; break }
+      }
+    }
+    for (const c of contrib) {
+      const uid = String(c.user_id)
+      if (!uid || c.is_self || uid === selfKey) continue
+      add(uid, { user_id: c.user_id, nickname: c.nickname, avatar_color: c.avatar_color }, c.last_at || 0)
+      const item = map.get(uid)
+      if (item && (c.actions || []).includes('collected') && !item.actions.includes('collected')) item.actions.push('collected')
+    }
+  }
+  for (const r of localRecords) {
+    if (!belongs(r.offer_id)) continue
+    add(selfKey, { user_id: self?.id || 'local', nickname: self?.nickname, avatar_color: self?.avatar_color }, r.viewed_at)
+  }
+  return order.map(k => map.get(k))
+    .sort((a, b) => Number(b.is_self) - Number(a.is_self) || (b.last_at || 0) - (a.last_at || 0))
 }
 
 // 供应商活跃排行：按「看过的商品」聚合到供应商（没看过的供应商不进排行）
@@ -338,6 +560,33 @@ async function route(path, method, body, query) {
     const p = await saveProfile(patch)
     return ok(p)
   }
+  // 账号改了昵称：把本地供应商档案里自己采集的「获取人」(collected_by.name) 一并更新
+  if (path === '/api/v1/profile/update-collector-name' && method === 'POST') {
+    const id = String(body?.id || '')
+    const name = String(body?.name || '').trim()
+    if (!id || !name) return ok({ updated: 0 })
+    let updated = 0
+    const list = await db.all('suppliers')
+    for (const s of list) {
+      const next = { ...s }
+      let changed = false
+      for (const k of ['archive_info_meta', 'business_info_meta', 'factory_info_meta', 'address_meta']) {
+        let m = next[k]
+        if (typeof m === 'string') {
+          try { m = JSON.parse(m) } catch { m = null }
+        }
+        if (m && typeof m === 'object' && String(m?.collected_by?.id ?? '') === id && m.collected_by.name !== name) {
+          next[k] = { ...m, collected_by: { ...m.collected_by, name } }
+          changed = true
+        }
+      }
+      if (changed) {
+        await db.put('suppliers', next)
+        updated++
+      }
+    }
+    return ok({ updated })
+  }
   if (path === '/api/v1/local/storage' && method === 'GET') {
     const [info, quotaMB] = [await storageInfo(), await getQuotaMB()]
     return ok({ ...info, quotaMB })
@@ -406,9 +655,31 @@ async function route(path, method, body, query) {
     invalidateAiIndex()
     const records = (await db.all('view_records')).filter(r => r.offer_id === offer_id)
     const p = await getProfile()
+    // 看过的人：自己 + 其他成员（按账号头像/昵称聚合，受「查看别人的浏览」开关控制）
+    const [snap, multi, selfId, st] = await Promise.all([
+      db.get('remote_snapshot', 'snapshot'),
+      getMultiSettings(),
+      getSelfUserId(),
+      browser.storage.local.get('serverUser'),
+    ])
+    const su = st?.serverUser || null
+    const self = {
+      id: su?.id ?? selfId ?? 'local',
+      nickname: su?.nickname || su?.username || p.nickname || '我',
+      avatar_color: su?.avatar_color || p.avatar_color,
+    }
+    const viewers = aggregateProductViewers({
+      snap, offer_id, self, localViews: records, includeOthers: multi.showOthersViews !== false,
+    }).map(v => ({
+      username: v.nickname,
+      initial: (v.nickname || '?').charAt(0),
+      avatar_color: v.avatar_color,
+      count: v.view_count,
+      is_self: v.is_self,
+    }))
     return ok({
       view_count: records.length,
-      viewers: [{ username: p.nickname, initial: p.nickname.charAt(0), avatar_color: p.avatar_color, count: records.length }],
+      viewers,
       viewed_at, // 离开页面时按 (offer_id, viewed_at) 精确回填停留时长
     })
   }
@@ -600,6 +871,27 @@ async function route(path, method, body, query) {
     return ok({ name: exist ? exist.name : name })
   }
 
+  // ── 供应商地图坐标写入（高德解析结果落库；开启共享后随供应商档案同步给团队）──
+  if (path === '/api/v1/suppliers/geo' && method === 'POST') {
+    const name = String(body.name || '').trim()
+    const geo = body.geo
+    if (!name || !geo || typeof geo !== 'object') return { code: 400, message: 'name 与 geo 必填' }
+    const lng = Number(geo.lng)
+    const lat = Number(geo.lat)
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return { code: 400, message: 'geo 坐标无效' }
+    const s = await db.get('suppliers', name)
+    if (!s) return ok(null)
+    s.geo = {
+      lng, lat,
+      level: geo.level || '',
+      accurate: !!geo.accurate,
+      formatted: geo.formatted || '',
+      updated_at: Number(geo.updated_at) || Date.now(),
+    }
+    await db.put('suppliers', s)
+    return ok(s.geo)
+  }
+
   // ── 卡片批量信息（box）──
   // 语义：requestBatch 只对"本次页面会话首次渲染"的商品发请求，
   // 因此收到请求 = 该商品本次刷出 → 出现次数 +1（与详情页浏览次数分开统计）
@@ -614,13 +906,14 @@ async function route(path, method, body, query) {
         await db.add('appear_records', { offer_id, appeared_at: Date.now() })
       }
     }
-    const [products, records, comments, appears, snap, multi, storedId] = await Promise.all([
+    const [products, records, comments, appears, snap, multi, selfProfile, selfId] = await Promise.all([
       db.all('products'), db.all('view_records'), db.all('comments'), db.all('appear_records'),
       db.get('remote_snapshot', 'snapshot'),
       getMultiSettings(),
-      browser.storage.local.get('token'),
+      me(),
+      getSelfUserId(),
     ])
-    const selfToken = storedId.token || ''
+    const self = { id: selfId || '', nickname: (selfProfile && selfProfile.nickname) || '我', avatar_color: (selfProfile && selfProfile.avatar_color) || '#8a8f99' }
     // 有浏览记录的商品集合（box2 计数依据）
     const viewedOfferIds = new Set(records.map(r => r.offer_id))
     const result = {}
@@ -662,15 +955,22 @@ async function route(path, method, body, query) {
         ? new Set(products.filter(x => x.supplier_name === supplierName && viewedOfferIds.has(x.offer_id)).map(x => x.offer_id)).size
         : 0
 
-      // 他人数据（受三个多人开关控制）
-      const o = multi.showOnListPage ? othersForProduct(snap, offer_id, selfToken) : null
+      // 他人数据（受多人查看开关控制）
+      const o = multi.showOnListPage ? othersForProduct(snap, offer_id, selfId) : null
       const others = o
         ? {
             appear_count: multi.showOthersViews ? o.appear_count : 0,
             view_count: multi.showOthersViews ? o.view_count : 0,
             comments: multi.showOthersComments ? o.comments : [],
+            viewers: aggregateProductViewers({ snap, offer_id, self, localViews: views, includeOthers: multi.showOthersViews }),
           }
-        : { appear_count: 0, view_count: 0, comments: [] }
+        : { appear_count: 0, view_count: 0, comments: [], viewers: [] }
+      const supplierViewers = (multi.showOnListPage && supplierName)
+        ? aggregateSupplierViewers({
+            snap, supplierName, self, localRecords: records, localProducts: products,
+            includeOthers: multi.showOthersViews,
+          })
+        : []
 
       result[offer_id] = {
         appear_count: apps.length,
@@ -681,6 +981,7 @@ async function route(path, method, body, query) {
         my_views_timeline: timeline,
         supplier_name: supplierName,
         supplier_viewed_count: supplierViewedCount,
+        supplier_viewers: supplierViewers,
         others,
       }
     }
@@ -735,8 +1036,8 @@ async function route(path, method, body, query) {
 
   // ── 我的货源：供应商分组 + 组内全部商品（合并页数据源）──  // GET /api/v1/products/grouped
   if (path === '/api/v1/products/grouped' && method === 'GET') {
-    const [products, records, comments, appears, suppliersTable] = await Promise.all([
-      db.all('products'), db.all('view_records'), db.all('comments'), db.all('appear_records'), db.all('suppliers'),
+    const [products, records, comments, appears, suppliersTable, selfId] = await Promise.all([
+      db.all('products'), db.all('view_records'), db.all('comments'), db.all('appear_records'), db.all('suppliers'), getSelfUserId(),
     ])
     // 浏览计数 / 最近浏览 / 停留总时长（秒）
     const viewCountMap = {}
@@ -812,8 +1113,21 @@ async function route(path, method, body, query) {
           blobParts.push(stripHtml(c.text).slice(0, 1000))
         }
       }
+      // 归属：本地有浏览商品/本地备注，或本地采集的档案 → 我的；
+      // 仅由远端同步合并进来（_origin=remote，或贡献者里没有自己且本机无任何活动）→ 其他
+      let isRemoteOnly = false
+      if (sup && prods.length === 0 && supCmts.length === 0) {
+        if (sup._origin === 'remote') {
+          isRemoteOnly = true
+        } else {
+          const contribs = Array.isArray(sup.contributors) ? sup.contributors : []
+          const selfContrib = selfId && contribs.some(c => String(c.user_id) === String(selfId))
+          if (selfId && contribs.length > 0 && !selfContrib) isRemoteOnly = true
+        }
+      }
       return {
         supplier_name: name,
+        origin: isRemoteOnly ? 'other' : 'mine',
         comment_count: supCmts.length,
         supplier_comments: supCmts,
         products: prods,
@@ -835,6 +1149,8 @@ async function route(path, method, body, query) {
           factory_reasons: sup.factory_reasons || [],
           loginIds: sup.loginIds || [],
           profile_updated_at: sup.profile_updated_at || null,
+          geo: sup.geo || null,
+          contributors: sup.contributors || [],
         } : null,
         field_count: countFactoryFields(archiveInfo),
         search_blob: joinSearch(blobParts),
@@ -882,7 +1198,8 @@ async function route(path, method, body, query) {
     const prods = await db.all('products')
     const ids = [...new Set(prods.filter(p => p.supplier_name === name).map(p => p.offer_id))]
     for (const id of ids) await purgeProduct(id)
-    await db.deleteWhere('comments', c => c.kind === 'supplier' && c.target === name)
+    const supCmts = (await db.all('comments')).filter(c => c.kind === 'supplier' && c.target === name)
+    for (const c of supCmts) await deleteComment(c)
     await db.delete('suppliers', name)
     const chats = await db.deleteWhere('chat_messages',
       m => m.supplier_name === name || m.display_name === name || m.login_id === name)
@@ -895,13 +1212,12 @@ async function route(path, method, body, query) {
   const mProductStats = path.match(/^\/api\/v1\/products\/([^/]+)\/stats$/)
   if (mProductStats && method === 'GET') {
     const offer_id = decodeURIComponent(mProductStats[1])
-    const [products, records, comments, appears, snap, multi, storedId] = await Promise.all([
+    const [products, records, comments, appears, snap, multi, selfId] = await Promise.all([
       db.all('products'), db.all('view_records'), db.all('comments'), db.all('appear_records'),
       db.get('remote_snapshot', 'snapshot'),
       getMultiSettings(),
-      browser.storage.local.get('token'),
+      getSelfUserId(),
     ])
-    const selfToken = storedId.token || ''
     const views = records.filter(r => r.offer_id === offer_id)
     const apps = appears.filter(r => r.offer_id === offer_id)
     const cmts = comments.filter(c => c.kind === 'product' && c.target === offer_id)
@@ -952,11 +1268,11 @@ async function route(path, method, body, query) {
       hourly,
       // 他人浏览/出现（近 30 天），未连接或关闭开关时返回 0
       others_totals: multi.showOthersViews
-        ? { view_count: othersForProduct(snap, offer_id, selfToken).view_count,
-            appear_count: othersForProduct(snap, offer_id, selfToken).appear_count }
+        ? { view_count: othersForProduct(snap, offer_id, selfId).view_count,
+            appear_count: othersForProduct(snap, offer_id, selfId).appear_count }
         : { view_count: 0, appear_count: 0 },
       others_daily: multi.showOthersViews
-        ? othersDailyForProduct(snap, offer_id, selfToken)
+        ? othersDailyForProduct(snap, offer_id, selfId)
         : null,
     })
   }
@@ -965,15 +1281,17 @@ async function route(path, method, body, query) {
   const mViewTimeline = path.match(/^\/api\/v1\/products\/([^/]+)\/view-timeline$/)
   if (mViewTimeline && method === 'GET') {
     const offer_id = decodeURIComponent(mViewTimeline[1])
-    const [records, snap, multi, stored] = await Promise.all([
+    const [records, snap, multi, profile, selfId] = await Promise.all([
       db.all('view_records'),
       db.get('remote_snapshot', 'snapshot'),
       getMultiSettings(),
-      browser.storage.local.get(['token', 'nickname']),
+      me(),
+      getSelfUserId(),
     ])
-    const selfToken = stored.token || ''
-    const profile = await me()
-    const myName = stored.nickname || profile.nickname || '我'
+    // 自己的昵称/头像色：已登录账号优先（改资料后各处一致），单机退回本机资料
+    const { serverUser } = await browser.storage.local.get('serverUser')
+    const myName = serverUser?.nickname || profile.nickname || '我'
+    const myColor = serverUser?.avatar_color || profile.avatar_color || '#8a8f99'
 
     // 自己的浏览：取本地记录（含停留时长）。
     // 同一 viewed_at = 同一浏览周期（5 分钟合并窗口语义）：聚合为一条、时长求和——
@@ -983,16 +1301,31 @@ async function route(path, method, body, query) {
       byTs.set(r.viewed_at, (byTs.get(r.viewed_at) || 0) + (r.duration || 0))
     }
     const items = [...byTs.entries()]
-      .map(([viewed_at, duration]) => ({ token: selfToken, nickname: myName, viewed_at, mine: true, duration }))
+      .map(([viewed_at, duration]) => ({
+        token: selfId || 'local',
+        user_id: selfId || 'local',
+        nickname: myName,
+        avatar_color: myColor,
+        viewed_at,
+        mine: true,
+        duration,
+      }))
 
     // 他人浏览：远程快照中排除自己（避免与本地重复），受 showOthersViews 控制
     if (multi.showOthersViews && snap) {
-      const nameOf = {}
-      for (const c of snap.clients || []) nameOf[c.token] = c.nickname
-      for (const r of snap.view_records || []) {
-        if (r.offer_id === offer_id && r.token !== selfToken) {
-          items.push({ token: r.token, nickname: nameOf[r.token] || '匿名', viewed_at: r.viewed_at, mine: false })
-        }
+      const { views, users } = snapshotLists(snap)
+      for (const r of views) {
+        if (r.offer_id !== offer_id || !isOtherRow(r, selfId)) continue
+        const uid = String(r.user_id ?? r.token ?? '')
+        const u = users[uid] || {}
+        items.push({
+          token: uid,
+          user_id: r.user_id ?? uid,
+          nickname: u.nickname || r.nickname || '匿名',
+          avatar_color: u.avatar_color || r.avatar_color || '#8a8f99',
+          viewed_at: r.viewed_at,
+          mine: false,
+        })
       }
     }
 
@@ -1015,28 +1348,28 @@ async function route(path, method, body, query) {
     return ok(items, { total_dwell: totalDwell, view_total: items.length, daily })
   }
 
-  // ── 商品的他人笔记 ──  // GET /api/v1/products/:id/others
+  // ── 商品备注：其他成员（自己的备注在编辑框里，不在这里重复显示）──  // GET /api/v1/products/:id/others
   const mProductOthers = path.match(/^\/api\/v1\/products\/([^/]+)\/others$/)
   if (mProductOthers && method === 'GET') {
     const offer_id = decodeURIComponent(mProductOthers[1])
-    const [snap, multi, storedId] = await Promise.all([
+    const [snap, multi, selfId] = await Promise.all([
       db.get('remote_snapshot', 'snapshot'),
       getMultiSettings(),
-      browser.storage.local.get('token'),
+      getSelfUserId(),
     ])
     if (!multi.showOthersComments) return ok({ comments: [] })
-    return ok(othersForProduct(snap, offer_id, storedId.token || ''))
+    return ok(othersForProduct(snap, offer_id, selfId))
   }
 
-  // ── 供应商的他人笔记 ──  // GET /api/v1/suppliers/others?supplier_name=xx
+  // ── 供应商备注：其他成员 ──  // GET /api/v1/suppliers/others?supplier_name=xx[&member_id=xx]
   if (path === '/api/v1/suppliers/others' && method === 'GET') {
-    const [snap, multi, storedId] = await Promise.all([
+    const [snap, multi, selfId] = await Promise.all([
       db.get('remote_snapshot', 'snapshot'),
       getMultiSettings(),
-      browser.storage.local.get('token'),
+      getSelfUserId(),
     ])
     if (!multi.showOthersComments) return ok({ comments: [] })
-    return ok(othersForSupplier(snap, query.supplier_name, storedId.token || ''))
+    return ok(othersForSupplier(snap, query.supplier_name || '', selfId, query.member_id || ''))
   }
 
   // ── 商品评论 ──
@@ -1058,7 +1391,7 @@ async function route(path, method, body, query) {
     return ok(c)
   }
   if (mCommentUpd && method === 'DELETE') {
-    await db.delete('comments', mCommentUpd[1])
+    await deleteComment(await db.get('comments', mCommentUpd[1]))
     await log('DELETE ' + path, '删除了商品评论')
     return ok(null)
   }
@@ -1069,7 +1402,7 @@ async function route(path, method, body, query) {
     const target = decodeURIComponent(mProductCommentAuto[1])
     const existing = (await db.all('comments')).find(x => x.kind === 'product' && x.target === target)
     const blank = !hasCommentContent(body.text)
-    if (blank && existing) { await db.delete('comments', existing.id); broadcastCommentChanged('product', target); return ok(null) }
+    if (blank && existing) { await deleteComment(existing); broadcastCommentChanged('product', target); return ok(null) }
     if (blank) return ok(null)
     if (existing) {
       existing.text = body.text
@@ -1264,7 +1597,7 @@ async function route(path, method, body, query) {
     return ok(c)
   }
   if (mSupCommentId && mSupCommentId[1] !== 'auto' && method === 'DELETE') {
-    await db.delete('comments', mSupCommentId[1])
+    await deleteComment(await db.get('comments', mSupCommentId[1]))
     return ok(null)
   }
 
@@ -1278,9 +1611,9 @@ async function route(path, method, body, query) {
     const hits = supplierCommentHits(await db.all('comments'), target, memberId)
     const blank = !hasCommentContent(body.text)
     if (blank) {
-      // 清空：只删“确定是同一家”的记录（严格同名或同 memberId），不动仅名字相近的
-      for (const c of hits.filter(c => normSupplierName(c.target) === normSupplierName(target) || (memberId && c.member_id === memberId))) {
-        await db.delete('comments', c.id)
+      // 清空：删除属于当前供应商的全部备注（与界面显示的备注列表口径一致）
+      for (const c of hits) {
+        await deleteComment(c)
       }
       broadcastCommentChanged('supplier', target, memberId)
       return ok(null)
@@ -1353,8 +1686,12 @@ async function route(path, method, body, query) {
   if (path === '/api/v1/suppliers/by-memberid' && method === 'GET') {
     const memberId = String(query.memberId || '').trim()
     if (!memberId) return ok(null)
+    // 云端优先：先查服务器是否已有该供应商档案（别的电脑采集过），有则按块合并写回本地，
+    // 这样本机不会重复打开隐藏页采集，展示的「获取人 / 获取时间」也是云端真实首次采集者
+    const cloud = await pullCloudSupplier({ memberId, loginId: memberId })
     const list = await db.all('suppliers')
-    const s = list.find(x => x.memberId === memberId || (x.loginIds || []).includes(memberId)) || null
+    let s = list.find(x => x.memberId === memberId || (x.loginIds || []).includes(memberId)) || null
+    if (!s && cloud) s = await db.get('suppliers', cloud.name) || null
     if (!s) return ok(null)
     return ok({
       name: s.name,
@@ -1432,7 +1769,9 @@ async function route(path, method, body, query) {
   if (path === '/api/v1/suppliers/profile' && method === 'GET') {
     const name = String(query.name || '').trim()
     if (!name) return ok(null)
-    const s = await db.get('suppliers', name)
+    // 云端优先：打开档案前先拉取云端较新的档案块写回本地（云端没有则沿用本地）
+    const cloud = await pullCloudSupplier({ name })
+    const s = cloud || await db.get('suppliers', name)
     if (!s) return ok(null)
     // 历史脏数据顺手清洗（地址里混入 1688 页脚「技术支持：旺铺管理入口|免责声明|客服中心」等）
     const addr = cleanAddress(s.address || '')

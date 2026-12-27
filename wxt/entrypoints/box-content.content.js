@@ -492,6 +492,17 @@ export default defineContentScript({
       })
     }
 
+    // 同步结果右上角提示：上传云端 / 云端加载（简略）
+    try {
+      browser.runtime.onMessage.addListener((msg) => {
+        if (msg?.type !== 'sync-summary') return
+        const parts = []
+        if (msg.up) parts.push('上传云端：' + msg.up)
+        if (msg.down) parts.push('云端加载：' + msg.down)
+        if (parts.length) notify(parts.join('｜'), { type: 'info', duration: 3000 })
+      })
+    } catch {}
+
     // 后台隐藏页采集完工商信息后，右上角提示拿到了哪些信息
     try {
       browser.runtime.onMessage.addListener((msg) => {
@@ -499,7 +510,16 @@ export default defineContentScript({
           const info = msg.info || {}
           const name = info['公司名称'] || msg.name || ''
           const credit = info['统一社会信用代码'] || ''
-          notify(`${msg.cached ? '工商信息已存在' : '已获取工商信息'}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: 4500 })
+          // 已存在时说明「谁在什么时候已获取」，避免看起来像又采集了一次
+          let prefix = '已获取工商信息'
+          if (msg.cached) {
+            const m = msg.meta || {}
+            const by = m.collected_by?.name || ''
+            const ts = Number(m.collected_at) || 0
+            const at = ts ? (() => { const d = new Date(ts); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}` })() : ''
+            prefix = by && at ? `工商信息已存在（${by} 于 ${at} 已获取）` : '工商信息已存在（之前已获取）'
+          }
+          notify(`${prefix}：${name}${credit ? '\n统一社会信用代码：' + credit : ''}`, { type: 'success', duration: msg.cached ? 6000 : 4500 })
           return
         }
         if (msg?.type === 'factory-info-saved') {
@@ -544,7 +564,7 @@ export default defineContentScript({
       for (const id of newIds) scannedOfferIds.add(id)
       // 只在页面首次读取时提示「正在读取」，后续滚动加载只提示结果，避免刷屏
       if (loadedOfferIds.size === 0 && !force) {
-        notify(`正在读取${pageLabel}商品数据…`, { type: 'info', duration: 2000 })
+        notify(`本地加载：正在读取${pageLabel}商品数据…`, { type: 'info', duration: 2000 })
       }
 
       // 只透传待读商品的供应商名
@@ -569,7 +589,7 @@ export default defineContentScript({
           console.log(`[box:${tag}] 本地数据读取成功：命中 ${count} 个商品`)
           // force=静默刷新已有数据不弹提示；首次加载有命中才提示
           if (count > 0 && !force) {
-            notify(`已加载 ${loadedOfferIds.size} 个商品数据（${pageLabel} ${scannedOfferIds.size} 个商品）`)
+            notify(`本地加载：${loadedOfferIds.size} 个商品（${pageLabel} ${scannedOfferIds.size} 个）`)
           }
         } else {
           fcDebugLog('rb[' + tag + '] code=' + res.code + ' ' + (res.message || ''))

@@ -36,9 +36,11 @@ function dateKey(ts) {
   const p = n => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
-// 选中天的逐次明细（正序）
+// 选中天的逐次明细（最新在最上面）
 const dayItems = computed(() =>
-  selected.value ? list.value.filter(it => dateKey(it.viewed_at) === selected.value) : [])
+  selected.value
+    ? list.value.filter(it => dateKey(it.viewed_at) === selected.value).slice().sort((a, b) => b.viewed_at - a.viewed_at)
+    : [])
 const dayStat = computed(() => daily.value.find(d => d.date === selected.value))
 const dayMax = computed(() => Math.max(...dayItems.value.map(it => it.duration || 0), 1))
 // 热力图窗口（近 150 天）之外仍有记录的更早天（降序），点击同样展开明细
@@ -79,7 +81,6 @@ function fmtDwell(sec) {
     <div class="vt-total" v-if="list.length">
       浏览 <b>{{ list.length }}</b> 次
       <template v-if="totalDwell > 0"> · 共停留 <b class="gold">{{ fmtDwell(totalDwell) }}</b></template>
-      <span class="vt-hint">近 150 天 · 格子越绿停留越久</span>
     </div>
     <div class="vt-scroll">
       <div v-if="!list.length" class="vt-empty">暂无浏览记录</div>
