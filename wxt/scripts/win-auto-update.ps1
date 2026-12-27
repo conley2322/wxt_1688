@@ -18,7 +18,10 @@ try {
   $manifest = Get-Content (Join-Path $dir 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   $localVersion = $manifest.version
 
-  $xml = [xml](Invoke-WebRequest -Uri "$base/update.xml" -UseBasicParsing).Content
+  $resp = Invoke-WebRequest -Uri "$base/update.xml" -UseBasicParsing
+  # GitHub 返回的 Content-Type 是 application/octet-stream，此时 Content 是字节数组，需先解码
+  $xmlText = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+  $xml = [xml]$xmlText
   $remoteVersion = $xml.SelectSingleNode("//*[local-name()='updatecheck']").version
 
   if ([version]$remoteVersion -le [version]$localVersion) {
