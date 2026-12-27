@@ -315,7 +315,11 @@ function parseFactoryCardInfo() {
   // 是否真实工厂：有工厂档案 + 有认证/官方保障才算认证工厂；否则标记否
   const hasArchive = !!(out['增值税发票'] || out['加工方式'] || out['工厂面积'] || out['员工总数'] || out['工厂简介'])
   out['是否真实工厂'] = (hasArchive && (out['认证机构'] || out['认证等级'] || /工厂认证|真实认证|超级工厂/.test(text))) ? '是' : '否'
-  if (!hasArchive) out['说明'] = '该店铺未展示1688工厂名片档案（可能是贸易商/非认证工厂）'
+  if (!hasArchive) {
+    out['说明'] = '该店铺未展示1688工厂名片档案（可能是贸易商/非认证工厂）'
+    // 未登录 1688 时页面只给得到公司名称（来自标题），标记残缺，登录后再次访问会自动重采补全
+    out['_incomplete'] = true
+  }
   return out
 }
 async function setupFactoryInfoPage() {
@@ -325,6 +329,7 @@ async function setupFactoryInfoPage() {
   const storedMemberId = qs.get('_alocsMemberId') || (/^b2b-/i.test(pageId) ? pageId : '')
   const loginId = qs.get('_alocsLoginId') || (!/^b2b-/i.test(pageId) ? pageId : '')
   let info = null
+  let saved = null
   const start = Date.now()
   const deadline = start + 18000
   while (Date.now() < deadline) {
@@ -338,13 +343,14 @@ async function setupFactoryInfoPage() {
     // 记录本次查询 ID：下次用同一 ID 才能认定「已复核为非工厂」
     info._queryId = pageId
     try {
-      await dataApi('/api/v1/suppliers', 'POST', {
+      const res = await dataApi('/api/v1/suppliers', 'POST', {
         name: info['公司名称'] || storedMemberId || pageId,
         memberId: storedMemberId,
         loginId,
         factory_info: info,
       })
       console.log('[box:fac] 已保存工厂名片：' + (info['公司名称'] || pageId) + ' 增值税发票=' + (info['增值税发票'] || '未知'))
+      saved = res?.data || null
     } catch (e) {
       console.warn('[box:fac] 保存工厂名片失败:', e)
     }
@@ -358,6 +364,7 @@ async function setupFactoryInfoPage() {
       ok: !!info,
       info: info || {},
       name: info?.['公司名称'] || '',
+      saved,
     })
   } catch {}
 }
@@ -525,6 +532,10 @@ export default defineContentScript({
         if (msg?.type === 'factory-info-saved') {
           const info = msg.info || {}
           const name = info['公司名称'] || msg.name || ''
+          if (msg.incomplete) {
+            notify(`未登录 1688，仅识别到公司名称：${name}\n登录后再次访问会自动补全工商/工厂信息`, { type: 'info', duration: 5000 })
+            return
+          }
           const score = msg.score != null ? `可信度 ${msg.score} 分（${msg.level || '—'}）` : ''
           const vat = info['增值税发票'] ? `增值税发票：${info['增值税发票']}` : ''
           notify(`已获取工厂名片：${name}${score ? '\n' + score : ''}${vat ? '\n' + vat : ''}`, { type: 'success', duration: 5000 })

@@ -5,6 +5,7 @@ import { handle } from '../utils/localapi.js'
 import { syncOnce } from '../utils/remoteClient.js'
 import { chatComplete } from '../utils/aiClient.js'
 import { refreshAdaptRulesFromRemote } from '../utils/adaptRules.js'
+import { isFactoryInfoIncomplete, isBusinessInfoIncomplete } from '../utils/factoryInfo.js'
 
 const ALARM_NAME = 'alocs-sync'
 const ADAPT_RULES_ALARM = 'alocs-adapt-rules'
@@ -63,19 +64,10 @@ export default defineBackground(() => {
   // 工厂名片页：与工商信息同样的隐藏标签页采集流程（真实工厂/专票/设备/代工能力）
   const factoryInfoInflight = new Set()
   const factoryInfoRequesters = new Map()
-  // 信息完整性判断：缺字段时再次打开要重新补采，不能因为「有旧数据」就跳过
-  const bizComplete = (info) => {
-    if (!info || typeof info !== 'object') return false
-    return ['公司名称', '统一社会信用代码', '注册地址', '经营范围', '法定代表人', '注册资本', '成立日期', '登记机关', '企业类型', '营业期限']
-      .every(k => String(info[k] || '').trim())
-  }
+  // 信息完整性判断：缺字段（如未登录 1688 只拿到公司名称）时再次打开要重新补采，不能因为「有旧数据」就跳过
+  const bizComplete = (info) => !isBusinessInfoIncomplete(info)
   const isValidLoginId = (v) => !!v && !/^b2b-/i.test(v) && !/[\u4e00-\u9fa5\s]/.test(v) && v.length <= 60
-  const factoryComplete = (info, pageId) => {
-    if (!info || typeof info !== 'object') return false
-    if ('增值税发票' in info || '加工方式' in info || '工厂面积' in info) return true
-    // 旧版可能因用错 ID 误判成非工厂：只有用同一个查询 ID 复核过的「说明」才算完整
-    return !!info['说明'] && (!pageId || info._queryId === pageId)
-  }
+  const factoryComplete = (info) => !isFactoryInfoIncomplete(info)
   const pageParam = (memberId, loginId) => (isValidLoginId(loginId) ? loginId : (memberId || loginId))
   async function openFactoryInfoTab(memberId, loginId = '', requesterTabId = null) {
     const key = memberId || loginId
@@ -85,11 +77,13 @@ export default defineBackground(() => {
     try {
       const res = await handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(key), 'GET')
       existingFactory = res?.data?.factory_info
-      if (factoryComplete(existingFactory, pageId)) return
+      if (factoryComplete(existingFactory)) return
     } catch {}
     const { factoryInfoAttempts = {} } = await browser.storage.local.get('factoryInfoAttempts')
     const hasOldFactory = existingFactory && typeof existingFactory === 'object' && Object.keys(existingFactory).length
-    if (!hasOldFactory && Date.now() - (factoryInfoAttempts[key] || 0) < 60 * 1000) return
+    // 无记录 60 秒内不重复尝试；残缺记录（未登录 1688 只拿到公司名称）隔 3 分钟重试一次，登录后即可补全
+    const retryGap = hasOldFactory ? 3 * 60 * 1000 : 60 * 1000
+    if (Date.now() - (factoryInfoAttempts[key] || 0) < retryGap) return
     factoryInfoAttempts[key] = Date.now()
     await browser.storage.local.set({ factoryInfoAttempts }).catch(() => {})
     factoryInfoInflight.add(key)
@@ -142,7 +136,9 @@ export default defineBackground(() => {
     } catch {}
     const { businessInfoAttempts = {} } = await browser.storage.local.get('businessInfoAttempts')
     const hasOldBiz = existingBiz && typeof existingBiz === 'object' && Object.keys(existingBiz).length
-    if (!hasOldBiz && Date.now() - (businessInfoAttempts[key] || 0) < 60 * 1000) return
+    // 无记录 60 秒内不重复尝试；残缺记录隔 3 分钟重试一次，登录后即可补全
+    const retryGap = hasOldBiz ? 3 * 60 * 1000 : 60 * 1000
+    if (Date.now() - (businessInfoAttempts[key] || 0) < retryGap) return
     businessInfoAttempts[key] = Date.now()
     await browser.storage.local.set({ businessInfoAttempts }).catch(() => {})
     businessInfoInflight.add(key)
@@ -217,7 +213,10 @@ export default defineBackground(() => {
         factoryInfoInflight.delete(mid)
         const requester = factoryInfoRequesters.get(mid)
         factoryInfoRequesters.delete(mid)
-        if (requester != null) {
+        const saved = message.saved || {}
+        // 仍是残缺结果且之前也是残缺（未登录反复重试）→ 不重复弹提示
+        const suppress = saved.factory_incomplete === true && saved.factory_was_incomplete === true
+        if (requester != null && !suppress) {
           handle('/api/v1/suppliers/by-memberid?memberId=' + encodeURIComponent(mid), 'GET')
             .then(r => {
               try {
@@ -228,6 +227,7 @@ export default defineBackground(() => {
                   name: message.name || '',
                   score: r?.data?.factory_score ?? null,
                   level: r?.data?.factory_level || '',
+                  incomplete: saved.factory_incomplete === true || !!message.info?._incomplete,
                 }).catch(() => {})
               } catch {}
             })

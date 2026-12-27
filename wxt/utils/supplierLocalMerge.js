@@ -1,7 +1,9 @@
 // 本地供应商档案合并（与服务端 supplierMerge 同规则）：
 // 云端/远端数据与本地记录按子块（档案 / 工商 / 工厂 / 地址 / geo 坐标）各自的采集时间取较新，
 // 避免云端旧数据覆盖本地较新采集，也避免本地旧数据覆盖云端较新采集。
+// 工商/工厂块额外按「完整性」优先：完整数据永远胜过残缺数据（如未登录 1688 只拿到的公司名称）。
 // 返回合并后的新对象；无变化时返回 null（调用方不需要写库）。
+import { isBusinessInfoIncomplete, isFactoryInfoIncomplete } from './factoryInfo.js'
 
 function asObj(v) {
   if (v && typeof v === 'object') return v
@@ -50,12 +52,26 @@ export function mergeSupplierLocal(local, remote) {
     }
   }
 
-  // 子块：远端有该块且（本地没有块 或 远端采集时间更新）→ 采用远端的块 + meta
+  // 子块：完整性优先（完整 > 残缺），同等完整度再按采集时间取较新
+  const completenessTest = {
+    business_info: isBusinessInfoIncomplete,
+    factory_info: isFactoryInfoIncomplete,
+  }
   const pickBlock = (infoKey, metaKey) => {
     const inc = asObj(remote[infoKey])
     if (!inc) return false
     const cur = asObj(base[infoKey])
-    if (!cur || metaTs(remote[metaKey]) > metaTs(base[metaKey])) {
+    const test = completenessTest[infoKey]
+    let take = false
+    if (!cur) take = true
+    else if (test) {
+      const curInc = test(cur)
+      const incInc = test(inc)
+      take = curInc !== incInc ? (curInc && !incInc) : metaTs(remote[metaKey]) > metaTs(base[metaKey])
+    } else {
+      take = metaTs(remote[metaKey]) > metaTs(base[metaKey])
+    }
+    if (take) {
       set(infoKey, inc)
       if (remote[metaKey] !== undefined) set(metaKey, remote[metaKey] || null)
       return true

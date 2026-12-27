@@ -3,7 +3,7 @@
 // 返回结构与原后端一致（{ code, data, total... }），页面代码无需大改。
 
 import { db, uid, getProfile, saveProfile, storageInfo, getQuotaMB, setQuotaMB, cleanupIfNeeded, exportData, importData, clearStore, clearProducts, pruneStore, STORES, getAllWithKeys } from './localdb.js'
-import { stripHtml, joinSearch, countFactoryFields, matchSearch, scoreFactory } from './factoryInfo.js'
+import { stripHtml, joinSearch, countFactoryFields, matchSearch, scoreFactory, isFactoryInfoIncomplete } from './factoryInfo.js'
 import { filterChatForAi, classifyChat, formatChatTranscript } from './chatFilter.js'
 import { retrieveSuppliers, invalidateAiIndex } from './aiSearch.js'
 import { loadBuiltinUpdates, refreshBuiltinUpdatesFromRemote } from './builtinUpdates.js'
@@ -793,6 +793,7 @@ async function route(path, method, body, query) {
     const pageAddrSource = body.address_source || 'detail_page'
     const pageAddrLabel = body.address_source_label || ADDRESS_SOURCE_LABELS[pageAddrSource] || '页面自动采集'
     const exist = await findSupplierForAddress(name, memberId, loginId)
+    const wasFactoryIncomplete = exist ? isFactoryInfoIncomplete(exist.factory_info) : false
     if (!exist) {
       await db.put('suppliers', {
         name,
@@ -854,11 +855,18 @@ async function route(path, method, body, query) {
         changed = true
       }
       if (factoryInfo) {
-        exist.factory_info = { ...(exist.factory_info || {}), ...factoryInfo }
-        // 新版采集到真实工厂档案后，清掉旧版误判留下的「非工厂说明」
-        if (factoryInfo['增值税发票'] || factoryInfo['加工方式'] || factoryInfo['工厂面积']) delete exist.factory_info['说明']
-        exist.factory_info_meta = facMeta
-        changed = true
+        const prevFactory = exist.factory_info && typeof exist.factory_info === 'object' ? exist.factory_info : null
+        // 残缺结果（未登录 1688 只拿到公司名称）不能覆盖已有的完整工厂档案
+        if (!(isFactoryInfoIncomplete(factoryInfo) && prevFactory && !isFactoryInfoIncomplete(prevFactory))) {
+          exist.factory_info = { ...(prevFactory || {}), ...factoryInfo }
+          // 新版采集到完整工厂档案后，清掉旧版误判留下的「非工厂说明」与残缺标记
+          if (!isFactoryInfoIncomplete(factoryInfo)) {
+            delete exist.factory_info['说明']
+            delete exist.factory_info['_incomplete']
+          }
+          exist.factory_info_meta = facMeta
+          changed = true
+        }
       }
       if (changed && (businessInfo || factoryInfo)) {
         const sc = scoreFactory(exist.factory_info || null, exist.business_info || null)
@@ -868,7 +876,12 @@ async function route(path, method, body, query) {
       }
       if (changed) await db.put('suppliers', exist)
     }
-    return ok({ name: exist ? exist.name : name })
+    const finalRec = await db.get('suppliers', exist ? exist.name : name)
+    return ok({
+      name: finalRec?.name || name,
+      factory_incomplete: isFactoryInfoIncomplete(finalRec?.factory_info),
+      factory_was_incomplete: wasFactoryIncomplete,
+    })
   }
 
   // ── 供应商地图坐标写入（高德解析结果落库；开启共享后随供应商档案同步给团队）──

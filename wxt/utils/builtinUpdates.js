@@ -8,9 +8,10 @@ export const DEFAULT_BUILTIN_UPDATES = Array.isArray(updatesJson) ? updatesJson 
 export const DEFAULT_BUILTIN_UPDATES_URL =
   'https://raw.githubusercontent.com/conley2322/wxt_1688/standalone-local/wxt/utils/builtin-updates.json'
 
+// 自建服务器：优先从这里拉取更新日志（取不到再退回 GitHub）
+const DEFAULT_UPDATES_SERVER = 'http://43.142.148.77:8789'
+
 const STORAGE_KEY = 'builtinUpdatesRemoteV2'
-const CHECK_KEY = 'builtinUpdatesCheckedAtV2'
-const CHECK_INTERVAL = 6 * 60 * 60 * 1000 // 6 小时节流
 const FETCH_TIMEOUT = 3000
 
 function normalizeUpdates(input) {
@@ -31,15 +32,34 @@ function normalizeUpdates(input) {
   return list
 }
 
-export async function fetchBuiltinUpdates(url = DEFAULT_BUILTIN_UPDATES_URL) {
+async function fetchUpdatesJson(url) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT)
   try {
     const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal })
     if (!res.ok) throw new Error('HTTP ' + res.status)
-    return normalizeUpdates(JSON.parse(await res.text()))
+    const json = await res.json()
+    return normalizeUpdates(Array.isArray(json) ? json : json?.data)
   } finally {
     clearTimeout(timer)
+  }
+}
+
+export async function fetchBuiltinUpdates(url = DEFAULT_BUILTIN_UPDATES_URL) {
+  return fetchUpdatesJson(url)
+}
+
+// 优先自建服务器（自动返回最新），失败退回 GitHub JSON
+async function fetchUpdatesFromSource() {
+  let base = DEFAULT_UPDATES_SERVER
+  try {
+    const stored = await browser.storage.local.get('serverAddress')
+    if (stored.serverAddress) base = String(stored.serverAddress).replace(/\/+$/, '')
+  } catch {}
+  try {
+    return await fetchUpdatesJson(`${base}/api/v1/updates/builtin`)
+  } catch (e) {
+    return fetchUpdatesJson(DEFAULT_BUILTIN_UPDATES_URL)
   }
 }
 
@@ -54,34 +74,24 @@ export async function loadBuiltinUpdates() {
   return DEFAULT_BUILTIN_UPDATES
 }
 
-// 检查远程更新（6 小时节流；失败抛错由调用方决定是否静默）
-export async function refreshBuiltinUpdatesFromRemote({ force = false } = {}) {
-  const stored = await browser.storage.local.get([CHECK_KEY, STORAGE_KEY])
-  const now = Date.now()
-  if (!force && stored[CHECK_KEY] && now - stored[CHECK_KEY] < CHECK_INTERVAL) {
-    return { updated: false, skipped: true }
-  }
-  try {
-    const remote = await fetchBuiltinUpdates()
-    // 两边都归一化后比较，避免默认数据缺 updated_at 导致误判为「远程有变化」而写入缓存
-    const curList = Array.isArray(stored[STORAGE_KEY]) && stored[STORAGE_KEY].length
-      ? stored[STORAGE_KEY]
-      : DEFAULT_BUILTIN_UPDATES
-    const cur = normalizeUpdates(curList)
-    const def = normalizeUpdates(DEFAULT_BUILTIN_UPDATES)
-    const changed = JSON.stringify(cur) !== JSON.stringify(remote)
-    if (changed) {
-      // 远程与内置默认一致时清掉缓存，避免无意义覆盖
-      if (JSON.stringify(remote) === JSON.stringify(def)) {
-        await browser.storage.local.remove(STORAGE_KEY)
-      } else {
-        await browser.storage.local.set({ [STORAGE_KEY]: remote })
-      }
+// 检查远程更新：每次打开更新日志都拉取最新，失败用缓存/内置兜底
+export async function refreshBuiltinUpdatesFromRemote() {
+  const stored = await browser.storage.local.get(STORAGE_KEY)
+  const remote = await fetchUpdatesFromSource()
+  // 两边都归一化后比较，避免默认数据缺 updated_at 导致误判为「远程有变化」而写入缓存
+  const curList = Array.isArray(stored[STORAGE_KEY]) && stored[STORAGE_KEY].length
+    ? stored[STORAGE_KEY]
+    : DEFAULT_BUILTIN_UPDATES
+  const cur = normalizeUpdates(curList)
+  const def = normalizeUpdates(DEFAULT_BUILTIN_UPDATES)
+  const changed = JSON.stringify(cur) !== JSON.stringify(remote)
+  if (changed) {
+    // 远程与内置默认一致时清掉缓存，避免无意义覆盖
+    if (JSON.stringify(remote) === JSON.stringify(def)) {
+      await browser.storage.local.remove(STORAGE_KEY)
+    } else {
+      await browser.storage.local.set({ [STORAGE_KEY]: remote })
     }
-    await browser.storage.local.set({ [CHECK_KEY]: now })
-    return { updated: changed, count: remote.length }
-  } catch (e) {
-    // 失败不写 checkedAt，下次打开更新日志会重试
-    throw e
   }
+  return { updated: changed, count: remote.length }
 }

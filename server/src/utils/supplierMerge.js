@@ -37,11 +37,32 @@ function metaTs(meta) {
   return toMs(o?.collected_at)
 }
 
-function pickJson(curStr, curMetaStr, nextObj, nextMetaObj) {
+// 工商/工厂块完整性：残缺数据（如未登录 1688 只拿到公司名称）不能覆盖完整数据
+const BIZ_REQUIRED = ['公司名称', '统一社会信用代码', '注册地址', '经营范围', '法定代表人', '注册资本', '成立日期', '登记机关', '企业类型', '营业期限']
+const FACTORY_CORE = ['增值税发票', '加工方式', '工厂面积', '员工总数', '工厂简介']
+function blockIncomplete(kind, obj) {
+  if (!obj || typeof obj !== 'object') return true
+  if (obj._incomplete) return true
+  if (kind === 'business') return !BIZ_REQUIRED.every(k => String(obj[k] || '').trim())
+  if (kind === 'factory') return !FACTORY_CORE.some(k => String(obj[k] || '').trim())
+  return false
+}
+
+function pickJson(curStr, curMetaStr, nextObj, nextMetaObj, kind = '') {
   const curObj = safeObj(curStr)
+  if (!nextObj) return { value: curStr || '', meta: curMetaStr || '', updated: false }
   const nextTs = metaTs(nextMetaObj)
   const curTs = metaTs(curMetaStr)
-  if (nextObj && (!curObj || nextTs > curTs)) {
+  let take = false
+  if (!curObj) take = true
+  else if (kind) {
+    const curInc = blockIncomplete(kind, curObj)
+    const nextInc = blockIncomplete(kind, nextObj)
+    take = curInc !== nextInc ? (curInc && !nextInc) : nextTs > curTs
+  } else {
+    take = nextTs > curTs
+  }
+  if (take) {
     return { value: JSON.stringify(nextObj), meta: JSON.stringify(nextMetaObj || {}), updated: true }
   }
   return { value: curStr || '', meta: curMetaStr || '', updated: false }
@@ -118,8 +139,8 @@ export function mergeSupplier(req, user, inc) {
   const year = incYear || exist.year || ''
   const memberId = incMemberId || exist.member_id || ''
   const archive = pickJson(exist.archive_info, exist.archive_info_meta, incArchive, incArchiveMeta)
-  const business = pickJson(exist.business_info, exist.business_info_meta, incBusiness, incBusinessMeta)
-  const factory = pickJson(exist.factory_info, exist.factory_info_meta, incFactory, incFactoryMeta)
+  const business = pickJson(exist.business_info, exist.business_info_meta, incBusiness, incBusinessMeta, 'business')
+  const factory = pickJson(exist.factory_info, exist.factory_info_meta, incFactory, incFactoryMeta, 'factory')
   const archiveMeta = archive.updated || !exist.archive_info_meta
     ? (archive.updated ? archive.meta : (exist.archive_info_meta || ''))
     : exist.archive_info_meta

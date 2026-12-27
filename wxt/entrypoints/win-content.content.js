@@ -135,12 +135,15 @@ function setupBusinessInfoFetch() {
       if (msg?.type === 'factory-info-saved') {
         const info = msg.info || {}
         const name = info['公司名称'] || msg.name || ''
+        const incomplete = !!msg.incomplete
         const score = msg.score != null ? `真实工厂可信度 ${msg.score} 分（${msg.level || '—'}）` : ''
         const vat = info['增值税发票'] ? `增值税发票：${info['增值税发票']}` : ''
         ElNotification({
           title: 'ALOCS 1688',
-          message: `已获取工厂名片：${name}${score ? '\n' + score : ''}${vat ? '\n' + vat : ''}`,
-          type: 'success',
+          message: incomplete
+            ? `未登录 1688，仅识别到公司名称：${name}\n登录后再次访问会自动补全工商/工厂信息`
+            : `已获取工厂名片：${name}${score ? '\n' + score : ''}${vat ? '\n' + vat : ''}`,
+          type: incomplete ? 'info' : 'success',
           duration: 5000,
           position: 'top-right',
           offset: 12,

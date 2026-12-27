@@ -53,6 +53,14 @@ git('tag', tag)
 git('push')
 git('push', 'origin', tag)
 
+// 同步更新日志到自建服务器（失败不阻塞发版）
+try {
+  execFileSync('scp', ['utils/builtin-updates.json', 'newlog-ai:/www/alocs-server/data/builtin-updates.json'], { cwd: root, stdio: 'pipe' })
+  console.log('更新日志已同步到服务器')
+} catch (e) {
+  console.warn('更新日志同步到服务器失败（不影响发版）:', e.message)
+}
+
 console.log(`\n已推送 ${tag}，GitHub Actions 正在打包签名并发布 Release。`)
 console.log('查看进度：https://github.com/conley2322/wxt_1688/actions')
 console.log(`发布完成后同事的 Chrome 会自动更新到 v${version}，无需任何操作。`)

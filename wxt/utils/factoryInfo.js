@@ -65,12 +65,30 @@ export function groupFactoryInfo(info) {
   }
 
   const others = Object.keys(src)
-    .filter(k => !used.has(k))
+    .filter(k => !used.has(k) && !k.startsWith('_'))
     .map(k => ({ key: k, value: String(src[k] ?? '').trim() }))
     .filter(r => r.value)
   if (others.length) out.push({ key: 'others', label: '其他信息', rows: others })
 
   return out
+}
+
+/** 工商信息完整所需字段（缺任一即视为不完整，需要后续补采） */
+export const BIZ_REQUIRED_FIELDS = ['公司名称', '统一社会信用代码', '注册地址', '经营范围', '法定代表人', '注册资本', '成立日期', '登记机关', '企业类型', '营业期限']
+
+export function isBusinessInfoIncomplete(info) {
+  if (!info || typeof info !== 'object') return true
+  if (info._incomplete) return true
+  return !BIZ_REQUIRED_FIELDS.every(k => String(info[k] || '').trim())
+}
+
+/** 工厂名片核心字段：一个都没有（只拿到公司名称/非工厂说明）视为残缺 */
+const FACTORY_CORE_FIELDS = ['增值税发票', '加工方式', '工厂面积', '员工总数', '工厂简介']
+
+export function isFactoryInfoIncomplete(info) {
+  if (!info || typeof info !== 'object') return true
+  if (info._incomplete) return true
+  return !FACTORY_CORE_FIELDS.some(k => String(info[k] || '').trim())
 }
 
 /** 档案字段总数（判断「有没有工厂信息」用） */

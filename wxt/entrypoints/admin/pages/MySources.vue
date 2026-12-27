@@ -20,7 +20,7 @@ import HsDwellCharts from '@/components/HsDwellCharts.vue'
 import HsCalendarHeatmap from '@/components/HsCalendarHeatmap.vue'
 import {
   groupFactoryInfo, areaBucket, employeeBucket,
-  AREA_BUCKETS, EMP_BUCKETS, fmtProfileTime, matchSearch,
+  AREA_BUCKETS, EMP_BUCKETS, fmtProfileTime, matchSearch, isFactoryInfoIncomplete,
 } from '@/utils/factoryInfo.js'
 import { fmtCollectMeta } from '@/utils/collectMeta.js'
 
@@ -528,6 +528,7 @@ const businessRows = computed(() => groupFactoryInfo(businessInfo.value))
 // 工厂名片（找工厂页面自动采集：真实工厂/专票/设备/代工能力）
 const factoryCardInfo = computed(() => factoryMeta.value?.factory_info || currentGroup.value?.archive?.factory_info || null)
 const factoryCardRows = computed(() => groupFactoryInfo(factoryCardInfo.value))
+const factoryCardIncomplete = computed(() => !!factoryCardInfo.value && isFactoryInfoIncomplete(factoryCardInfo.value))
 const factoryScore = computed(() => factoryMeta.value?.factory_score ?? currentGroup.value?.archive?.factory_score ?? null)
 const factoryLevel = computed(() => factoryMeta.value?.factory_level || currentGroup.value?.archive?.factory_level || '')
 const factoryReasons = computed(() => factoryMeta.value?.factory_reasons || currentGroup.value?.archive?.factory_reasons || [])
@@ -1004,6 +1005,9 @@ async function deleteSupplier(name) {
                   <span class="f-val" :title="r.value">{{ r.value }}</span>
                 </div>
               </div>
+            </div>
+            <div v-if="factoryCardIncomplete" class="f-incomplete-tip">
+              未登录 1688 时仅能获取到公司名称；登录后再次访问会自动补全完整工商/工厂信息。
             </div>
           </template>
           <div v-else class="pane-empty">
@@ -1614,6 +1618,16 @@ async function deleteSupplier(name) {
 .f-item { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
 .f-key { flex-shrink: 0; width: 64px; color: #a08969; }
 .f-val { color: #303133; word-break: break-all; }
+.f-incomplete-tip {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fffaf3;
+  border: 1px solid #f0e0c8;
+  color: #a57b46;
+  font-size: 12px;
+  line-height: 18px;
+}
 
 /* 右栏 */
 .product-pane {

@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useApiStore } from '@/stores/api/api.js'
 import { api as dataApi } from '@/utils/dataClient.js'
-import { groupFactoryInfo } from '@/utils/factoryInfo.js'
+import { groupFactoryInfo, isFactoryInfoIncomplete } from '@/utils/factoryInfo.js'
 import { fmtCollectMeta } from '@/utils/collectMeta.js'
 
 const props = defineProps({ compact: { type: Boolean, default: false } })
@@ -36,6 +36,7 @@ const level = computed(() => profile.value?.factory_level || '')
 const reasons = computed(() => profile.value?.factory_reasons || [])
 const businessGroups = computed(() => groupFactoryInfo(profile.value?.business_info || null))
 const factoryGroups = computed(() => groupFactoryInfo(factoryInfo.value))
+const factoryIncomplete = computed(() => !!factoryInfo.value && isFactoryInfoIncomplete(factoryInfo.value))
 const archiveGroups = computed(() => groupFactoryInfo(profile.value?.archive_info || null))
 // 资料采集记录（获取时间 / 获取方式 / 获取人）
 const bizMetaText = computed(() => fmtCollectMeta(profile.value?.business_info_meta))
@@ -112,6 +113,9 @@ watch(() => store.currentSupplierName, () => loadProfile())
           <span class="si-key">{{ r.key }}</span>
           <span class="si-val" :title="r.value">{{ r.value }}</span>
         </div>
+      </div>
+      <div v-if="factoryIncomplete" class="si-incomplete-tip">
+        未登录 1688 时仅能获取到公司名称；登录后再次打开该商品会自动补全完整工商/工厂信息。
       </div>
     </div>
     <div v-else-if="loading" class="si-empty">加载中…</div>
@@ -279,6 +283,15 @@ watch(() => store.currentSupplierName, () => loadProfile())
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.si-incomplete-tip {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fdf3e2;
+  color: #b88230;
+  font-size: 11px;
+  line-height: 17px;
 }
 
 .si-group {
