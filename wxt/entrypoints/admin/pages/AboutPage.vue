@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { MoreFilled, Box, User, Calendar, Check, Message } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app.js'
 import { api } from '../utils/useApi.js'
@@ -9,7 +9,33 @@ const version = appStore.config.app.version
 const productName = appStore.config.app.name
 const producer = 'Conley'
 
+const PAGE_SIZE = 5
 const updates = ref([])
+const visibleCount = ref(PAGE_SIZE)
+const visibleUpdates = computed(() => updates.value.slice(0, visibleCount.value))
+const hasMore = computed(() => visibleCount.value < updates.value.length)
+const moreEl = ref(null)
+let observer = null
+
+// 滚动到底部再加载下一批更新记录，避免一次性渲染全部
+async function loadMore() {
+  if (!hasMore.value) return
+  visibleCount.value = Math.min(updates.value.length, visibleCount.value + PAGE_SIZE)
+  await nextTick()
+  if (observer && moreEl.value) {
+    observer.unobserve(moreEl.value)
+    if (hasMore.value) observer.observe(moreEl.value)
+  }
+}
+
+function setupObserver() {
+  if (observer) observer.disconnect()
+  if (!moreEl.value || !hasMore.value) return
+  observer = new IntersectionObserver((entries) => {
+    if (entries.some(e => e.isIntersecting)) loadMore()
+  }, { root: null, rootMargin: '80px 0px' })
+  observer.observe(moreEl.value)
+}
 
 onMounted(async () => {
   try {
@@ -47,6 +73,12 @@ onMounted(async () => {
       }
     ]
   }
+  await nextTick()
+  setupObserver()
+})
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
 })
 
 function getStatusIcon(status) {
@@ -96,7 +128,7 @@ function getStatusText(status) {
       
       <el-timeline>
         <el-timeline-item
-          v-for="(update, index) in updates"
+          v-for="(update, index) in visibleUpdates"
           :key="update.id"
           :icon="getStatusIcon(update.status)"
           :color="getStatusColor(update.status)"
@@ -111,7 +143,12 @@ function getStatusText(status) {
           <div class="timeline-content" v-html="update.content"></div>
         </el-timeline-item>
       </el-timeline>
-      
+
+      <div v-if="updates.length" ref="moreEl" class="updates-more">
+        <span v-if="hasMore">向下滑动加载更多（已显示 {{ visibleCount }} / {{ updates.length }} 条）</span>
+        <span v-else>已显示全部 {{ updates.length }} 条更新记录</span>
+      </div>
+
       <div v-if="updates.length === 0" class="empty-state">
         <el-empty description="暂无更新记录" />
       </div>
@@ -238,6 +275,13 @@ function getStatusText(status) {
 
 .timeline-content :deep(li) {
   margin: 4px 0;
+}
+
+.updates-more {
+  padding: 6px 0 2px;
+  text-align: center;
+  font-size: 12px;
+  color: #a8abb2;
 }
 
 .empty-state {

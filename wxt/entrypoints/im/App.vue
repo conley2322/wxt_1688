@@ -22,6 +22,7 @@ import HsHourlyChart from '@/components/HsHourlyChart.vue'
 import HsHeatmap from '@/components/HsHeatmap.vue'
 import HsDwellCharts from '@/components/HsDwellCharts.vue'
 import { groupFactoryInfo, fmtProfileTime } from '@/utils/factoryInfo.js'
+import { fmtCollectMeta } from '@/utils/collectMeta.js'
 import { cleanAddress } from '@/utils/address.js'
 import { getImDoc, onImShow, onImDocChange, onChatUpdated, extractHeaderName, extractRenderedArchive, insertIntoChatInput, readNativeArchive, setResolvedSupplier } from './imdom.js'
 
@@ -291,7 +292,10 @@ async function collectFactoryAddress(headerName) {
     }
     if (!name) name = data?.name || ''
     if (!name) return
-    await api('/api/v1/suppliers', 'POST', { name, address: addr }).catch(() => {})
+    await api('/api/v1/suppliers', 'POST', {
+      name, address: addr,
+      address_source: 'factory_page', address_source_label: '旺旺工厂页自动采集',
+    }).catch(() => {})
     if (name === supplierName.value) factoryAddress.value = addr
     console.log('[alocs:im] 已采集工厂地址:', name, addr)
   } catch (e) {
@@ -325,6 +329,10 @@ const factoryCardGroups = computed(() => groupFactoryInfo(factoryCardInfo.value)
 const factoryScore = computed(() => supplierProfile.value?.factory_score ?? null)
 const factoryLevel = computed(() => supplierProfile.value?.factory_level || '')
 const factoryReasons = computed(() => supplierProfile.value?.factory_reasons || [])
+// 资料采集记录（获取时间 / 获取方式 / 获取人）
+const bizMetaText = computed(() => fmtCollectMeta(supplierProfile.value?.business_info_meta))
+const archiveMetaText = computed(() => fmtCollectMeta(supplierProfile.value?.archive_info_meta))
+const factoryCardMetaText = computed(() => fmtCollectMeta(supplierProfile.value?.factory_info_meta))
 
 function fmtTs(ts) {
   if (!ts) return ''
@@ -845,6 +853,11 @@ watch(aiKey, () => {
                 <span v-if="factoryCardInfo && factoryCardInfo['认证机构']"> · {{ factoryCardInfo['认证机构'] }}认证</span>
               </span>
             </div>
+            <div v-if="bizMetaText || archiveMetaText || factoryCardMetaText || infoGroups.length || businessInfoGroups.length || factoryCardGroups.length" class="info-collect">
+              <div v-if="bizMetaText || businessInfoGroups.length" class="info-collect-row"><span class="ic-tag">工商信息</span>{{ bizMetaText || '旧数据：暂无采集记录' }}</div>
+              <div v-if="archiveMetaText || infoGroups.length" class="info-collect-row"><span class="ic-tag">旺旺档案</span>{{ archiveMetaText || '旧数据：暂无采集记录' }}</div>
+              <div v-if="factoryCardMetaText || factoryCardGroups.length" class="info-collect-row"><span class="ic-tag">工厂名片</span>{{ factoryCardMetaText || '旧数据：暂无采集记录' }}</div>
+            </div>
             <template v-if="infoGroups.length || businessInfoGroups.length || factoryCardGroups.length">
               <div v-for="g in infoGroups" :key="g.key" class="info-group">
                 <div class="info-group-title">{{ g.label }}</div>
@@ -1323,6 +1336,21 @@ watch(aiKey, () => {
   border-top: 1px dashed #ffeede;
 }
 .info-updated { margin-top: 6px; font-size: 11px; color: #bbb; }
+.info-collect {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fafbfc;
+  border: 1px solid #eef0f2;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #7c858f;
+}
+.info-collect-row { display: flex; gap: 6px; align-items: flex-start; word-break: break-all; }
+.ic-tag { flex-shrink: 0; padding: 0 5px; border-radius: 3px; background: #eef2f6; color: #5f6b7a; font-size: 10px; line-height: 16px; }
 
 /* 数据概览 */
 .stat-cards {

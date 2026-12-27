@@ -19,6 +19,44 @@ async function me() {
   return getProfile()
 }
 
+// ── 资料采集元信息（获取时间 / 获取方式 / 获取人；多人协作预留）──
+// 结构约定见 utils/collectMeta.js：
+//   meta = { collected_at, collected_by: { id, name }, source, source_label, method }
+// 说明：
+// 1. 当前为单机模式：获取人优先取本机协作配置（browser.storage 的 token/nickname），否则取本机资料昵称。
+// 2. 后续接入服务端多人协作时，在服务端对应接口（POST /api/v1/suppliers 等）里从登录态/JWT
+//    解析真实用户并覆盖 collected_by 即可；字段结构与前端展示无需改动。
+// 3. 多人同步合并时按 collected_at 取较新者，同时保留 collected_by 展示“谁获取到的”。
+// 4. 新增资料类型沿用 <type>_meta 命名（business_info_meta / factory_info_meta / archive_info_meta / address_meta）。
+const ADDRESS_SOURCE_LABELS = {
+  detail_page: '商品详情页自动采集',
+  shop_page: '店铺主页自动采集',
+  wangwang_archive: '旺旺客服「档案」自动读取',
+  factory_page: '旺旺工厂页自动采集',
+  businessinfor: '工商主体资质页（工商注册地址）',
+}
+async function resolveCollector() {
+  try {
+    const stored = await browser.storage.local.get(['token', 'nickname'])
+    const name = String(stored.nickname || '').trim()
+    if (stored.token || name) {
+      const fallback = name || (await me())?.nickname || '我'
+      return { id: String(stored.token || 'local'), name: fallback }
+    }
+  } catch {}
+  const p = await me().catch(() => null)
+  return { id: 'local', name: p?.nickname || '我' }
+}
+function makeCollectMeta(by, source, sourceLabel, method = 'auto') {
+  return {
+    collected_at: Date.now(),
+    collected_by: { id: by?.id || 'local', name: by?.name || '我' },
+    source,
+    source_label: sourceLabel,
+    method,
+  }
+}
+
 async function log(action, detail) {
   await db.add('operation_logs', { action, detail, created_at: Date.now() })
 }
@@ -472,6 +510,17 @@ async function route(path, method, body, query) {
     const bizRegAddr = businessInfo ? cleanAddress(businessInfo['注册地址'] || '') : ''
     // 新地址是旧地址的前缀（如店铺页短地址 vs 工商注册地址）时保留更长更详细的旧地址
     const shouldReplaceAddr = (next, cur) => !!next && next !== cur && !(cur && cur.startsWith(next) && cur.length > next.length)
+    // 采集人只在本请求确实写入资料时才解析；同一次请求内复用同一采集人
+    let _collector = null
+    const getCollector = async () => _collector || (_collector = await resolveCollector())
+    const bizMeta = businessInfo
+      ? makeCollectMeta(await getCollector(), 'businessinfor', '工商主体资质页自动采集')
+      : null
+    const facMeta = factoryInfo
+      ? makeCollectMeta(await getCollector(), 'factory_card', '1688工厂名片页自动采集')
+      : null
+    const pageAddrSource = body.address_source || 'detail_page'
+    const pageAddrLabel = body.address_source_label || ADDRESS_SOURCE_LABELS[pageAddrSource] || '页面自动采集'
     const exist = await findSupplierForAddress(name, memberId, loginId)
     if (!exist) {
       await db.put('suppliers', {
@@ -481,8 +530,13 @@ async function route(path, method, body, query) {
         brief_address: brief,
         memberId,
         ...(loginId ? { loginIds: [loginId] } : {}),
-        ...(businessInfo ? { business_info: businessInfo } : {}),
-        ...(factoryInfo ? { factory_info: factoryInfo } : {}),
+        ...(businessInfo ? { business_info: businessInfo, business_info_meta: bizMeta } : {}),
+        ...(factoryInfo ? { factory_info: factoryInfo, factory_info_meta: facMeta } : {}),
+        ...((bizRegAddr || addr) ? {
+          address_meta: bizRegAddr
+            ? makeCollectMeta(await getCollector(), 'businessinfor', ADDRESS_SOURCE_LABELS.businessinfor)
+            : makeCollectMeta(await getCollector(), pageAddrSource, pageAddrLabel),
+        } : {}),
         created_at: Date.now(),
       })
       const created = await db.get('suppliers', name)
@@ -495,11 +549,17 @@ async function route(path, method, body, query) {
       }
     } else {
       let changed = false
+      let addrUpdated = false
       if (bizRegAddr) {
         // 已有工商注册地址时直接以工商地址为准，店铺页/档案地址不再覆盖
-        if (exist.address !== bizRegAddr) { exist.address = bizRegAddr; changed = true }
+        if (exist.address !== bizRegAddr) { exist.address = bizRegAddr; changed = true; addrUpdated = true }
       } else if (shouldReplaceAddr(addr, exist.address)) {
-        exist.address = addr; changed = true
+        exist.address = addr; changed = true; addrUpdated = true
+      }
+      if (addrUpdated) {
+        exist.address_meta = bizRegAddr
+          ? makeCollectMeta(await getCollector(), 'businessinfor', ADDRESS_SOURCE_LABELS.businessinfor)
+          : makeCollectMeta(await getCollector(), pageAddrSource, pageAddrLabel)
       }
       if (brief && exist.brief_address !== brief) { exist.brief_address = brief; changed = true }
       if (body.clear_member_id && exist.memberId) {
@@ -519,12 +579,14 @@ async function route(path, method, body, query) {
       }
       if (businessInfo) {
         exist.business_info = { ...(exist.business_info || {}), ...businessInfo }
+        exist.business_info_meta = bizMeta
         changed = true
       }
       if (factoryInfo) {
         exist.factory_info = { ...(exist.factory_info || {}), ...factoryInfo }
         // 新版采集到真实工厂档案后，清掉旧版误判留下的「非工厂说明」
         if (factoryInfo['增值税发票'] || factoryInfo['加工方式'] || factoryInfo['工厂面积']) delete exist.factory_info['说明']
+        exist.factory_info_meta = facMeta
         changed = true
       }
       if (changed && (businessInfo || factoryInfo)) {
@@ -763,7 +825,11 @@ async function route(path, method, body, query) {
           year: sup.year || '',
           info: archiveInfo,
           business_info: sup.business_info || null,
+          business_info_meta: sup.business_info_meta || null,
           factory_info: sup.factory_info || null,
+          factory_info_meta: sup.factory_info_meta || null,
+          archive_info_meta: sup.archive_info_meta || null,
+          address_meta: sup.address_meta || null,
           factory_score: sup.factory_score ?? null,
           factory_level: sup.factory_level || '',
           factory_reasons: sup.factory_reasons || [],
@@ -1261,18 +1327,24 @@ async function route(path, method, body, query) {
     if (!loginId || !name) return { code: 400, message: 'login_id / supplier_name 必填' }
     const addr = cleanAddress(body.address)
     const brief = String(body.brief_address || '').trim().slice(0, 120)
+    const addrSource = body.address_source || 'detail_page'
+    const addrLabel = body.address_source_label || ADDRESS_SOURCE_LABELS[addrSource] || '商品详情页自动采集'
     let s = await db.get('suppliers', name)
     if (!s) {
-      s = { name, address: addr, brief_address: brief, memberId: '', loginIds: [loginId], created_at: Date.now() }
+      const meta = addr ? makeCollectMeta(await resolveCollector(), addrSource, addrLabel) : null
+      s = {
+        name, address: addr, brief_address: brief, memberId: '', loginIds: [loginId], created_at: Date.now(),
+        ...(meta ? { address_meta: meta } : {}),
+      }
     } else {
       const ids = new Set(s.loginIds || [])
-      ids.add(loginId)
-      s = {
-        ...s,
-        loginIds: [...ids],
-        ...(addr ? { address: addr } : {}),
-        ...(brief ? { brief_address: brief } : {}),
+      const patch = { ...s, loginIds: [...ids] }
+      if (addr) {
+        if (addr !== s.address) patch.address_meta = makeCollectMeta(await resolveCollector(), addrSource, addrLabel)
+        patch.address = addr
       }
+      if (brief) patch.brief_address = brief
+      s = patch
     }
     await db.put('suppliers', s)
     return ok({ name, login_id: loginId })
@@ -1290,7 +1362,11 @@ async function route(path, method, body, query) {
       address: cleanAddress(s.address || ''),
       brief_address: s.brief_address || '',
       business_info: s.business_info || null,
+      business_info_meta: s.business_info_meta || null,
       factory_info: s.factory_info || null,
+      factory_info_meta: s.factory_info_meta || null,
+      archive_info_meta: s.archive_info_meta || null,
+      address_meta: s.address_meta || null,
       factory_score: s.factory_score ?? null,
       factory_level: s.factory_level || '',
       factory_reasons: s.factory_reasons || [],
@@ -1374,7 +1450,11 @@ async function route(path, method, body, query) {
       year: s.year || '',
       archive_info: info,
       business_info: s.business_info || null,
+      business_info_meta: s.business_info_meta || null,
       factory_info: s.factory_info || null,
+      factory_info_meta: s.factory_info_meta || null,
+      archive_info_meta: s.archive_info_meta || null,
+      address_meta: s.address_meta || null,
       factory_score: s.factory_score ?? null,
       factory_level: s.factory_level || '',
       factory_reasons: s.factory_reasons || [],
@@ -1408,16 +1488,29 @@ async function route(path, method, body, query) {
       ids.add(loginId)
       s = { ...s, loginIds: [...ids] }
     }
+    let addrUpdated = false
+    let addrSource = ''
     if (body.year) s.year = String(body.year).slice(0, 20)
     if (body.info && typeof body.info === 'object') {
       const info = cleanArchiveInfo(body.info)
       s.archive_info = info
+      s.archive_info_meta = makeCollectMeta(await resolveCollector(), 'wangwang_archive', ADDRESS_SOURCE_LABELS.wangwang_archive)
       // 档案里若含地址字段（公司地址/工厂地址/经营地址/地址），同步到 suppliers.address
       const addrKey = Object.keys(info).find(k => /地址/.test(k))
       const addrVal = addrKey ? cleanAddress(info[addrKey]) : ''
-      if (addrVal) s.address = addrVal
+      if (addrVal && addrVal !== s.address) { s.address = addrVal; addrUpdated = true; addrSource = 'wangwang_archive' }
     }
-    if (body.address) s.address = cleanAddress(body.address)
+    if (body.address) {
+      const next = cleanAddress(body.address)
+      if (next && next !== s.address) { s.address = next; addrUpdated = true; addrSource = body.address_source || 'wangwang_archive' }
+    }
+    if (addrUpdated) {
+      s.address_meta = makeCollectMeta(
+        await resolveCollector(),
+        addrSource,
+        body.address_source_label || ADDRESS_SOURCE_LABELS[addrSource] || '档案/页面自动采集'
+      )
+    }
     if (body.brief_address) s.brief_address = String(body.brief_address).trim().slice(0, 120)
     s.profile_updated_at = Date.now()
     await db.put('suppliers', s)

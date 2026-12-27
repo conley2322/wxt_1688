@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useApiStore } from '@/stores/api/api.js'
 import { api as dataApi } from '@/utils/dataClient.js'
 import { groupFactoryInfo } from '@/utils/factoryInfo.js'
+import { fmtCollectMeta } from '@/utils/collectMeta.js'
 
 const props = defineProps({ compact: { type: Boolean, default: false } })
 const store = useApiStore()
@@ -36,6 +37,10 @@ const reasons = computed(() => profile.value?.factory_reasons || [])
 const businessGroups = computed(() => groupFactoryInfo(profile.value?.business_info || null))
 const factoryGroups = computed(() => groupFactoryInfo(factoryInfo.value))
 const archiveGroups = computed(() => groupFactoryInfo(profile.value?.archive_info || null))
+// 资料采集记录（获取时间 / 获取方式 / 获取人）
+const bizMetaText = computed(() => fmtCollectMeta(profile.value?.business_info_meta))
+const archiveMetaText = computed(() => fmtCollectMeta(profile.value?.archive_info_meta))
+const factoryCardMetaText = computed(() => fmtCollectMeta(profile.value?.factory_info_meta))
 
 onMounted(() => {
   loadProfile()
@@ -79,6 +84,12 @@ watch(() => store.currentSupplierName, () => loadProfile())
     </div>
 
     <div class="si-tip">平台/商家填报信息，开票、认证、设备等建议向工厂确认</div>
+
+    <div v-if="bizMetaText || archiveMetaText || factoryCardMetaText || businessGroups.length || factoryGroups.length || archiveGroups.length" class="si-collect">
+      <div v-if="bizMetaText || businessGroups.length" class="si-collect-row"><span class="si-collect-tag">工商信息</span>{{ bizMetaText || '旧数据：暂无采集记录' }}</div>
+      <div v-if="archiveMetaText || archiveGroups.length" class="si-collect-row"><span class="si-collect-tag">旺旺档案</span>{{ archiveMetaText || '旧数据：暂无采集记录' }}</div>
+      <div v-if="factoryCardMetaText || factoryGroups.length" class="si-collect-row"><span class="si-collect-tag">工厂名片</span>{{ factoryCardMetaText || '旧数据：暂无采集记录' }}</div>
+    </div>
 
     <div v-if="businessGroups.length || factoryGroups.length || archiveGroups.length" class="si-groups">
       <div v-for="g in businessGroups" :key="'biz-' + g.key" class="si-group">
@@ -237,6 +248,31 @@ watch(() => store.currentSupplierName, () => loadProfile())
   margin: 5px 0 6px;
   font-size: 10px;
   color: #a8abb2;
+}
+
+.si-collect {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #fafbfc;
+  border: 1px solid #eef0f2;
+  font-size: 10px;
+  line-height: 15px;
+  color: #7c858f;
+}
+
+.si-collect-row { display: flex; gap: 5px; align-items: flex-start; word-break: break-all; }
+.si-collect-tag {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #eef2f6;
+  color: #5f6b7a;
+  font-size: 10px;
+  line-height: 15px;
 }
 
 .si-groups {

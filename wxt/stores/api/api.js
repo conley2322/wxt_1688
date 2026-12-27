@@ -60,7 +60,10 @@ export const useApiStore = defineStore('api', () => {
   // 供应商创建
   // ══════════════════════════════════════
   async function createSupplier(name, memberId, address = '', briefAddress = '') {
-    return await ajax('/api/v1/suppliers', 'POST', { name, memberId, address, brief_address: briefAddress })
+    return await ajax('/api/v1/suppliers', 'POST', {
+      name, memberId, address, brief_address: briefAddress,
+      address_source: 'detail_page', address_source_label: '商品详情页自动采集',
+    })
   }
 
   // ══════════════════════════════════════

@@ -131,7 +131,10 @@ async function syncShopAddress(pageSupplier) {
   if (key === lastShopAddrKey) return
   lastShopAddrKey = key
   try {
-    await dataApi('/api/v1/suppliers', 'POST', { name: pageSupplier, memberId, address: addr })
+    await dataApi('/api/v1/suppliers', 'POST', {
+      name: pageSupplier, memberId, address: addr,
+      address_source: 'shop_page', address_source_label: '店铺主页自动采集',
+    })
     console.log('[box:shop] 已保存店铺地址：' + pageSupplier + ' → ' + addr + (memberId ? ' (' + memberId + ')' : ''))
   } catch (e) {
     console.warn('[box:shop] 保存店铺地址失败:', e)

@@ -1,5 +1,14 @@
 [
   {
+    "id": "builtin-1.2.35",
+    "version": "1.2.35",
+    "title": "资料显示采集时间/方式/获取人，移除重复工厂地址，更新日志滚动加载",
+    "status": "published",
+    "created_at": "2026-12-27T06:09:09.961Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【优化】工厂信息中移除单独的「工厂地址」行，直接查看工商信息里的注册地址，避免重复</li><li>【新增】工商信息、旺旺档案、工厂名片新增采集记录，显示获取时间、获取方式（来源）和获取人；后台工厂信息、详情页供应商信息、客服信息页同步展示；旧数据会标注「旧数据：暂无采集记录」</li><li>【预留】新增 business_info_meta / factory_info_meta / archive_info_meta / address_meta 数据结构与多人协作注释，后续多用户协作可直接按 collected_by / collected_at 展示与合并</li><li>【优化】关于页产品更新日志改为向下滑动分批加载（每批 5 条），不再一次性全部展开</li></ul>"
+  },
+  {
     "id": "builtin-1.2.34",
     "version": "1.2.34",
     "title": "修复飞地多片区连带高亮，支持点击列表跳转放大供应商位置",

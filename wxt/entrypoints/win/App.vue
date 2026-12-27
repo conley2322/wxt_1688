@@ -227,7 +227,11 @@ onMounted(async () => {
         return ''
       })()
       if (sellerLoginId && data.CompanyName) {
-        dataApi('/api/v1/suppliers/bind-loginid', 'POST', { login_id: sellerLoginId, supplier_name: data.CompanyName, address: data.CompanyAddress || '', brief_address: data.BriefAddress || '' }).catch(() => {})
+        dataApi('/api/v1/suppliers/bind-loginid', 'POST', {
+          login_id: sellerLoginId, supplier_name: data.CompanyName,
+          address: data.CompanyAddress || '', brief_address: data.BriefAddress || '',
+          address_source: 'detail_page', address_source_label: '商品详情页自动采集',
+        }).catch(() => {})
       }
     } catch {}
   } catch (e) {

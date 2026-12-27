@@ -22,6 +22,7 @@ import {
   groupFactoryInfo, areaBucket, employeeBucket,
   AREA_BUCKETS, EMP_BUCKETS, fmtProfileTime, matchSearch,
 } from '@/utils/factoryInfo.js'
+import { fmtCollectMeta } from '@/utils/collectMeta.js'
 
 const groups = ref([])
 const stats = ref({ total_suppliers: 0, suppliers_with_notes: 0, total_products: 0, products_with_notes: 0, total_views: 0, total_appears: 0 })
@@ -519,6 +520,10 @@ const factoryCardRows = computed(() => groupFactoryInfo(factoryCardInfo.value))
 const factoryScore = computed(() => factoryMeta.value?.factory_score ?? currentGroup.value?.archive?.factory_score ?? null)
 const factoryLevel = computed(() => factoryMeta.value?.factory_level || currentGroup.value?.archive?.factory_level || '')
 const factoryReasons = computed(() => factoryMeta.value?.factory_reasons || currentGroup.value?.archive?.factory_reasons || [])
+// 各类资料的采集记录（获取时间 / 获取方式 / 获取人；多人协作时展示实际采集人）
+const bizMetaText = computed(() => fmtCollectMeta(factoryMeta.value?.business_info_meta || currentGroup.value?.archive?.business_info_meta))
+const archiveMetaText = computed(() => fmtCollectMeta(factoryMeta.value?.archive_info_meta || currentGroup.value?.archive?.archive_info_meta))
+const factoryCardMetaText = computed(() => fmtCollectMeta(factoryMeta.value?.factory_info_meta || currentGroup.value?.archive?.factory_info_meta))
 // 供应商 ID（memberId 优先，没有则显示登录名）与商品 ID（offer_id）展示；没有时给出明确提示
 const currentMemberId = computed(() => factoryMeta.value?.memberId || currentGroup.value?.archive?.memberId || '')
 const currentLoginId = computed(() => {
@@ -942,11 +947,12 @@ async function deleteSupplier(name) {
             <span class="fs-tip">平台/商家填报，建议向工厂确认</span>
           </div>
 
-          <div v-if="currentAddress" class="f-address" :class="{ brief: currentAddressIsBrief }">
-            <span class="f-key">{{ currentAddressIsBrief ? '所在地区（简略）' : '工厂地址' }}</span>
-            <span class="f-val">{{ currentAddress }}</span>
+          <!-- 资料采集记录：获取时间 / 获取方式 / 获取人（旧版历史数据暂无记录） -->
+          <div v-if="bizMetaText || archiveMetaText || factoryCardMetaText || businessRows.length || factoryRows.length || factoryCardRows.length" class="f-collect">
+            <div v-if="bizMetaText || businessRows.length" class="f-collect-row"><span class="f-collect-tag">工商信息</span>{{ bizMetaText || '旧数据：暂无采集记录' }}</div>
+            <div v-if="archiveMetaText || factoryRows.length" class="f-collect-row"><span class="f-collect-tag">旺旺档案</span>{{ archiveMetaText || '旧数据：暂无采集记录' }}</div>
+            <div v-if="factoryCardMetaText || factoryCardRows.length" class="f-collect-row"><span class="f-collect-tag">工厂名片</span>{{ factoryCardMetaText || '旧数据：暂无采集记录' }}</div>
           </div>
-          <div v-else class="f-address empty">暂无地址记录（打开该供应商的详情页会采集所在地区，打开店铺页或旺旺「档案」可采集详细地址）</div>
 
           <template v-if="factoryRows.length || businessRows.length || factoryCardRows.length">
             <div v-for="g in factoryRows" :key="g.key" class="f-group">
@@ -1511,15 +1517,17 @@ async function deleteSupplier(name) {
 .f-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; font-size: 11px; color: #909399; }
 .f-id { padding: 1px 6px; border-radius: 4px; background: #f4f6f8; color: #606266; }
 .f-id.missing { background: #fdf3e2; color: #b88230; }
-.f-address {
-  display: flex; gap: 10px; align-items: flex-start;
-  padding: 8px 10px; margin-bottom: 10px;
-  background: #fdf8f1; border: 1px solid #f3e6d4; border-radius: 6px;
-  font-size: 12px; color: #5c4a33;
+.f-collect {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 7px 10px; margin-bottom: 10px;
+  background: #fafbfc; border: 1px solid #eef0f2; border-radius: 6px;
+  font-size: 11px; line-height: 16px; color: #7c858f;
 }
-.f-address .f-key { flex-shrink: 0; color: #a57b46; font-weight: 600; }
-.f-address .f-val { word-break: break-all; }
-.f-address.empty { color: #a8abb2; background: #fafafa; border-color: #eee; }
+.f-collect-row { display: flex; gap: 6px; align-items: flex-start; word-break: break-all; }
+.f-collect-tag {
+  flex-shrink: 0; padding: 0 5px; border-radius: 3px;
+  background: #eef2f6; color: #5f6b7a; font-size: 10px; line-height: 16px;
+}
 .factory-score-box {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   padding: 8px 10px; margin-bottom: 10px;
