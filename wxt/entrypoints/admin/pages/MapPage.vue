@@ -10,7 +10,7 @@ import { api } from '../utils/useApi.js'
 import { PROVINCE_NAMES, resolveRegion, CITY_OPTIONS } from '@/utils/region.js'
 import {
   normAddress, loadAmapKey, saveAmapKey, loadGeocodeCache, saveGeocodeCache,
-  isFreshFail, geocodeAddress,
+  isFreshFail, geocodeAddress, isAccurateLevel,
 } from '@/utils/geocode.js'
 import chinaGeo from '@/utils/china-map.json'
 import provinceMaps from '@/utils/china-province-maps.json'
@@ -27,6 +27,7 @@ const registeredMaps = new Set()
 const boundsCache = new Map()
 const fallbackCityGeoCache = new Map()
 const cityRegionNamesCache = new Map()
+const PART_SUFFIX = '__part'
 
 const suppliers = ref([])
 const loading = ref(false)
@@ -37,6 +38,8 @@ const drillProvince = ref('')     // 当前进入查看的省份
 const drillCity = ref('')         // 当前进入查看的城市
 const chartEl = ref(null)
 let chart = null
+
+const focusedSupplierName = ref('')   // 点击右侧列表后在图上高亮的供应商
 
 // 我的位置（保存在本地浏览器存储，仅自己可见）
 const myLoc = ref(null)
@@ -76,11 +79,24 @@ function getCityGeoJson(cityName, provinceName) {
   return geo
 }
 
+// 拆分出的飞地/分片要素（如 青山湖区__part0）归属原行政区，但不参与高亮着色
+function baseRegionName(name) {
+  const s = String(name || '')
+  const i = s.indexOf(PART_SUFFIX)
+  return i >= 0 ? s.slice(0, i) : s
+}
+
+function hideRegionLabel(name) {
+  return HIDDEN_LABELS.has(baseRegionName(name)) || String(name || '').includes(PART_SUFFIX)
+}
+
 function getCityRegionNames(cityName, provinceName) {
   const key = `${provinceName}|${cityName}`
   if (cityRegionNamesCache.has(key)) return cityRegionNamesCache.get(key)
   const geo = getCityGeoJson(cityName, provinceName)
-  const names = geo ? geo.features.map(f => f.properties?.name || '').filter(Boolean) : []
+  const names = geo
+    ? [...new Set(geo.features.map(f => baseRegionName(f.properties?.name || '')).filter(Boolean))]
+    : []
   cityRegionNamesCache.set(key, names)
   return names
 }
@@ -217,6 +233,7 @@ function shortSupplierName(name) {
 
 // ── 进入 / 退出省、市 ──
 function enterProvince(name) {
+  focusedSupplierName.value = ''
   if (!hasProvinceMap(name)) {
     selectedProvince.value = selectedProvince.value === name ? '' : name
     selectedRegion.value = ''
@@ -229,6 +246,7 @@ function enterProvince(name) {
 }
 
 function enterCity(name) {
+  focusedSupplierName.value = ''
   const prov = drillProvince.value
   if (!getCityGeoJson(name, prov)) {
     selectedRegion.value = selectedRegion.value === name ? '' : name
@@ -239,6 +257,7 @@ function enterCity(name) {
 }
 
 function exitProvince() {
+  focusedSupplierName.value = ''
   drillProvince.value = ''
   drillCity.value = ''
   selectedProvince.value = ''
@@ -246,6 +265,7 @@ function exitProvince() {
 }
 
 function goBack() {
+  focusedSupplierName.value = ''
   if (drillCity.value) {
     drillCity.value = ''
     selectedRegion.value = ''
@@ -266,6 +286,7 @@ const crumbText = computed(() => {
 })
 
 function onRankClick(p) {
+  focusedSupplierName.value = ''
   if (!drillProvince.value) {
     enterProvince(p.name)
   } else {
@@ -274,6 +295,7 @@ function onRankClick(p) {
 }
 
 function toggleUnknown() {
+  focusedSupplierName.value = ''
   if (selectedProvince.value === UNKNOWN) {
     selectedProvince.value = ''
   } else {
@@ -285,6 +307,7 @@ function toggleUnknown() {
 }
 
 function clearSelection() {
+  focusedSupplierName.value = ''
   if (selectedRegion.value) {
     selectedRegion.value = ''
     return
@@ -293,6 +316,57 @@ function clearSelection() {
     selectedProvince.value = ''
     selectedRegion.value = ''
   }
+}
+
+// ── 点击右侧供应商列表 → 跳转到对应地区并放大到其位置 ──
+let pendingFocus = null
+
+function applyPendingFocus() {
+  if (!pendingFocus || !chart) return
+  const f = pendingFocus
+  pendingFocus = null
+  chart.setOption({ geo: { center: [f.lng, f.lat], zoom: f.zoom } })
+}
+
+function focusSupplier(s) {
+  if (!s.geo) {
+    focusedSupplierName.value = ''
+    if (s.province && hasProvinceMap(s.province) && drillProvince.value !== s.province) {
+      drillProvince.value = s.province
+      drillCity.value = ''
+      selectedProvince.value = s.province
+      selectedRegion.value = ''
+    }
+    ElMessage.info('该供应商还没有真实经纬度（需要详细地址并完成高德解析）')
+    return
+  }
+  focusedSupplierName.value = s.name
+  let changed = false
+  let level = 'nation'
+  if (s.province && hasProvinceMap(s.province)) {
+    if (drillProvince.value !== s.province) {
+      drillProvince.value = s.province
+      drillCity.value = ''
+      selectedProvince.value = s.province
+      selectedRegion.value = ''
+      changed = true
+    }
+    const city = cityOf(s)
+    if (!MUNI_PROVINCES.has(s.province) && city && drillCity.value !== city && getCityGeoJson(city, s.province)) {
+      drillCity.value = city
+      selectedRegion.value = ''
+      changed = true
+    }
+    level = drillCity.value ? 'city' : 'province'
+  }
+  const zoom = level === 'city' ? 7 : level === 'province' ? 9 : 6
+  pendingFocus = { lng: s.geo.lng, lat: s.geo.lat, zoom }
+  if (changed) {
+    // 等待 watch 触发重新渲染后再聚焦放大
+    return
+  }
+  renderChart()
+  applyPendingFocus()
 }
 
 function esc(s) {
@@ -309,7 +383,7 @@ function attachGeoState(s) {
   }
   const entry = geocodeCache[normAddress(s.address)]
   if (entry?.ok) {
-    s.geo = { lng: entry.lng, lat: entry.lat, level: entry.level, accurate: !!entry.accurate, formatted: entry.formatted || '' }
+    s.geo = { lng: entry.lng, lat: entry.lat, level: entry.level, accurate: isAccurateLevel(entry.level), formatted: entry.formatted || '' }
     s.geoState = 'ok'
   } else if (isFreshFail(entry)) {
     s.geo = null
@@ -632,6 +706,26 @@ function renderChart() {
     }
   }
 
+  // 右侧列表点击选中的供应商：外圈高亮
+  if (level !== 'nation' && focusedSupplierName.value) {
+    const fs = suppliers.value.find(s =>
+      s.name === focusedSupplierName.value && s.geo && s.province === prov &&
+      (!drillCity.value || cityOf(s) === drillCity.value))
+    if (fs) {
+      series.push({
+        name: '选中供应商',
+        type: 'scatter',
+        coordinateSystem: 'geo',
+        geoIndex: 0,
+        z: 10,
+        symbolSize: 28,
+        silent: true,
+        data: [{ name: fs.name, value: [fs.geo.lng, fs.geo.lat] }],
+        itemStyle: { color: 'rgba(47,127,224,0.16)', borderColor: '#2f7fe0', borderWidth: 2 },
+      })
+    }
+  }
+
   // 我的位置
   let showMyLoc = !!myLoc.value
   if (showMyLoc && level !== 'nation') {
@@ -681,6 +775,7 @@ function renderChart() {
       textStyle: { color: '#303133', fontSize: 12 },
       extraCssText: 'max-width: 340px; white-space: normal;',
       formatter: (p) => {
+        if (p.seriesName === '选中供应商') return ''
         if (p.seriesName === '我的位置') {
           const loc = myLoc.value
           if (!loc) return ''
@@ -707,28 +802,29 @@ function renderChart() {
           lines.push(`聊天 ${s.chatCount || 0} 条 · 商品 ${s.productCount || 0}`)
           return lines.join('<br/>')
         }
-        const st = level === 'nation' ? provinceStats.value.get(p.name) : regionStats.get(p.name)
+        const regionName = baseRegionName(p.name)
+        const st = level === 'nation' ? provinceStats.value.get(regionName) : regionStats.get(regionName)
         if (level === 'nation') {
           if (!st) {
-            return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hasProvinceMap(p.name) ? '<br/><span style="color:#909399">点击进入该省</span>' : ''}`
+            return `<b>${esc(regionName)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hasProvinceMap(regionName) ? '<br/><span style="color:#909399">点击进入该省</span>' : ''}`
           }
-          const cityCount = new Set(suppliers.value.filter(s => s.province === p.name && s.city).map(s => s.city)).size
-          return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条`
+          const cityCount = new Set(suppliers.value.filter(s => s.province === regionName && s.city).map(s => s.city)).size
+          return `<b>${esc(regionName)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条`
             + (cityCount ? `<br/>覆盖城市 ${cityCount} 个` : '')
             + `<br/>已解析定位 ${st.located} 家`
-            + (hasProvinceMap(p.name) ? '<br/><span style="color:#909399">点击进入该省查看详细位置</span>' : '')
+            + (hasProvinceMap(regionName) ? '<br/><span style="color:#909399">点击进入该省查看详细位置</span>' : '')
         }
         if (!st) {
           const hint = level === 'province' && !MUNI_PROVINCES.has(prov)
-            ? (getCityGeoJson(p.name, prov) ? '点击进入该市查看详细位置' : '')
+            ? (getCityGeoJson(regionName, prov) ? '点击进入该市查看详细位置' : '')
             : '点击查看该区域供应商'
-          return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hint ? `<br/><span style="color:#909399">${hint}</span>` : ''}`
+          return `<b>${esc(regionName)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hint ? `<br/><span style="color:#909399">${hint}</span>` : ''}`
         }
         let hint = '点击查看该区域供应商'
         if (level === 'province' && !MUNI_PROVINCES.has(prov)) {
-          hint = getCityGeoJson(p.name, prov) ? '点击进入该市查看详细位置' : '点击查看该区域供应商'
+          hint = getCityGeoJson(regionName, prov) ? '点击进入该市查看详细位置' : '点击查看该区域供应商'
         }
-        return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条<br/>已解析定位 ${st.located} 家<br/><span style="color:#909399">${hint}</span>`
+        return `<b>${esc(regionName)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条<br/>已解析定位 ${st.located} 家<br/><span style="color:#909399">${hint}</span>`
       },
     },
     visualMap: {
@@ -755,11 +851,11 @@ function renderChart() {
         show: true,
         fontSize: level === 'nation' ? 9 : 10,
         color: '#7a6a55',
-        formatter: (p) => HIDDEN_LABELS.has(p.name) ? '' : p.name,
+        formatter: (p) => hideRegionLabel(p.name) ? '' : p.name,
       },
       itemStyle: { areaColor: '#f8f4ed', borderColor: '#d8c7ae', borderWidth: 0.6 },
       emphasis: {
-        label: { show: true, color: '#fff', fontSize: 10, formatter: (p) => HIDDEN_LABELS.has(p.name) ? '' : p.name },
+        label: { show: true, color: '#fff', fontSize: 10, formatter: (p) => hideRegionLabel(p.name) ? '' : p.name },
         itemStyle: { areaColor: '#b07b3e', borderColor: '#fff' },
       },
     },
@@ -768,10 +864,10 @@ function renderChart() {
 }
 
 function onChartClick(p) {
-  if (p?.seriesName === '我的位置') return
-  if (p?.seriesName === '供应商位置') return
-  const name = p?.name
+  if (p?.seriesName === '我的位置' || p?.seriesName === '供应商位置' || p?.seriesName === '选中供应商') return
+  const name = baseRegionName(p?.name)
   if (!name) return
+  focusedSupplierName.value = ''
   const prov = drillProvince.value
   if (!prov) {
     if (name !== '南海诸岛' && PROVINCE_NAMES.includes(name)) enterProvince(name)
@@ -786,7 +882,7 @@ function onChartClick(p) {
     selectedRegion.value = selectedRegion.value === name ? '' : name
     return
   }
-  if (provinceMaps[prov]?.features?.some(f => f.properties?.name === name)) {
+  if (provinceMaps[prov]?.features?.some(f => baseRegionName(f.properties?.name) === name)) {
     enterCity(name)
   }
 }
@@ -882,6 +978,7 @@ onBeforeUnmount(() => {
 watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async () => {
   await nextTick()
   renderChart()
+  applyPendingFocus()
 })
 </script>
 
@@ -1035,7 +1132,14 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
             <el-button v-if="selectedRegion || (!drillProvince && selectedProvince)" link type="primary" size="small" class="side-clear" @click="clearSelection">查看全部</el-button>
           </div>
           <div class="sup-list">
-            <div v-for="s in filteredSuppliers" :key="s.name" class="sup-item">
+            <div
+              v-for="s in filteredSuppliers"
+              :key="s.name"
+              class="sup-item"
+              :class="{ on: focusedSupplierName === s.name, locatable: !!s.geo }"
+              :title="s.geo ? '点击在地图上定位并放大' : '暂无真实经纬度，点击查看所在地区'"
+              @click="focusSupplier(s)"
+            >
               <div class="sup-main">
                 <div class="sup-name" :title="s.name">{{ s.name }}</div>
                 <div
@@ -1140,8 +1244,9 @@ watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async ()
 
 .sup-card { display: flex; flex-direction: column; min-height: 240px; }
 .sup-list { display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow-y: auto; }
-.sup-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; border-radius: 6px; background: #fafbfc; }
+.sup-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; border-radius: 6px; background: #fafbfc; cursor: pointer; transition: background 0.15s, box-shadow 0.15s; }
 .sup-item:hover { background: #fdf7ef; }
+.sup-item.on { background: #fdf4ea; box-shadow: inset 0 0 0 1px #e0ba8a; }
 .sup-main { flex: 1; min-width: 0; }
 .sup-name { font-size: 13px; font-weight: 600; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sup-addr { margin-top: 2px; font-size: 11px; color: #b08a58; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

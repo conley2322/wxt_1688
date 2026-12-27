@@ -8,11 +8,15 @@ const FAIL_RETRY_MS = 24 * 60 * 60 * 1000
 
 // 高德返回的精度等级：这些等级可视为定位到具体地点/乡镇/道路
 const ACCURATE_LEVELS = new Set([
-  '门牌号', '兴趣点', '道路', '道路交叉路口', '乡镇', '村庄', '开发区', '公交站台', '地铁站',
+  '门牌号', '门牌', '兴趣点', '道路', '道路交叉路口', '乡镇', '村庄', '开发区', '公交站台', '地铁站',
 ])
 
 export function normAddress(address) {
   return String(address || '').replace(/\s+/g, '').trim()
+}
+
+export function isAccurateLevel(level) {
+  return ACCURATE_LEVELS.has(level)
 }
 
 export async function loadAmapKey() {
@@ -85,7 +89,7 @@ export async function geocodeAddress(address, key) {
     lng,
     lat,
     level,
-    accurate: ACCURATE_LEVELS.has(level),
+    accurate: isAccurateLevel(level),
     formatted: g.formatted_address || '',
     adcode: g.adcode || '',
   }
