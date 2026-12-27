@@ -8,8 +8,13 @@ import { LabelLayout } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '../utils/useApi.js'
 import { PROVINCE_NAMES, resolveRegion, CITY_OPTIONS } from '@/utils/region.js'
+import {
+  normAddress, loadAmapKey, saveAmapKey, loadGeocodeCache, saveGeocodeCache,
+  isFreshFail, geocodeAddress,
+} from '@/utils/geocode.js'
 import chinaGeo from '@/utils/china-map.json'
 import provinceMaps from '@/utils/china-province-maps.json'
+import cityMaps from '@/utils/china-city-maps.json'
 
 echarts.use([MapChart, ScatterChart, TooltipComponent, VisualMapComponent, GeoComponent, LabelLayout, CanvasRenderer])
 echarts.registerMap('china', chinaGeo)
@@ -18,15 +23,18 @@ echarts.registerMap('china', chinaGeo)
 const HIDDEN_LABELS = new Set(['香港特别行政区', '澳门特别行政区'])
 const MUNI_PROVINCES = new Set(['北京市', '天津市', '上海市', '重庆市'])
 const MY_LOC_KEY = 'mapMyLocation'
-const registeredProvinceMaps = new Set()
+const registeredMaps = new Set()
 const boundsCache = new Map()
+const fallbackCityGeoCache = new Map()
+const cityRegionNamesCache = new Map()
 
 const suppliers = ref([])
 const loading = ref(false)
 const metric = ref('contacted')   // contacted | suppliers | messages
 const selectedProvince = ref('')
-const selectedRegion = ref('')    // 省内地图的市/区筛选
+const selectedRegion = ref('')    // 当前省/市地图里的市或区县筛选
 const drillProvince = ref('')     // 当前进入查看的省份
+const drillCity = ref('')         // 当前进入查看的城市
 const chartEl = ref(null)
 let chart = null
 
@@ -35,9 +43,60 @@ const myLoc = ref(null)
 const myLocEditing = ref(false)
 const myLocForm = ref({ name: '', cityKey: '', lng: '', lat: '' })
 
+// 高德地理编码（Key 与缓存仅保存在本地浏览器存储）
+const amapKey = ref('')
+const amapKeyInput = ref('')
+const geocodeCache = {}
+const geocodeProgress = ref({ running: false, done: 0, total: 0, failed: 0, error: '' })
+
 const METRIC_LABEL = { contacted: '已沟通供应商', suppliers: '全部供应商', messages: '聊天消息数' }
 const metricLabel = computed(() => METRIC_LABEL[metric.value] || '')
 const UNKNOWN = '__unknown__'
+
+function cityOf(s) {
+  if (MUNI_PROVINCES.has(s.province)) return s.province
+  return s.parentCity || s.city || ''
+}
+function countyOf(s) {
+  return s.district || (s.parentCity ? s.city : '')
+}
+
+function hasProvinceMap(name) {
+  return !!(provinceMaps[name] && provinceMaps[name].features?.length)
+}
+
+function getCityGeoJson(cityName, provinceName) {
+  if (!cityName) return null
+  if (cityMaps[cityName]?.features?.length) return cityMaps[cityName]
+  const key = `${provinceName}|${cityName}`
+  if (fallbackCityGeoCache.has(key)) return fallbackCityGeoCache.get(key)
+  const feat = provinceMaps[provinceName]?.features?.find(f => f.properties?.name === cityName)
+  const geo = feat ? { type: 'FeatureCollection', features: [feat] } : null
+  fallbackCityGeoCache.set(key, geo)
+  return geo
+}
+
+function getCityRegionNames(cityName, provinceName) {
+  const key = `${provinceName}|${cityName}`
+  if (cityRegionNamesCache.has(key)) return cityRegionNamesCache.get(key)
+  const geo = getCityGeoJson(cityName, provinceName)
+  const names = geo ? geo.features.map(f => f.properties?.name || '').filter(Boolean) : []
+  cityRegionNamesCache.set(key, names)
+  return names
+}
+
+// 当前地图层级下，供应商归属的区域名（省视图中为地级市/直辖区的区；市视图中为区县）
+function currentRegionOf(s) {
+  if (drillCity.value) {
+    if (cityOf(s) !== drillCity.value) return ''
+    const names = getCityRegionNames(drillCity.value, drillProvince.value)
+    return names.length <= 1 ? drillCity.value : countyOf(s)
+  }
+  if (drillProvince.value) {
+    return MUNI_PROVINCES.has(drillProvince.value) ? countyOf(s) : cityOf(s)
+  }
+  return ''
+}
 
 const provinceStats = computed(() => {
   const map = new Map()
@@ -49,23 +108,20 @@ const provinceStats = computed(() => {
       cur.contacted++
       cur.messages += s.chatCount
     }
-    if (s.detailed && s.detailed.lng != null) cur.located++
+    if (s.geo) cur.located++
     map.set(s.province, cur)
   }
   return map
 })
 
-const drilledIsMunicipality = computed(() => MUNI_PROVINCES.has(drillProvince.value))
-
-// 省内地图按地图要素（地级市 / 直辖市的区）聚合
-const drillRegionStats = computed(() => {
+// 当前省/市地图按要素聚合
+const mapLevelStats = computed(() => {
   const map = new Map()
-  const prov = drillProvince.value
-  if (!prov) return map
-  const muni = MUNI_PROVINCES.has(prov)
+  if (!drillProvince.value) return map
   for (const s of suppliers.value) {
-    if (s.province !== prov) continue
-    const region = muni ? (s.district || '') : (s.parentCity || s.city || '')
+    if (s.province !== drillProvince.value) continue
+    if (drillCity.value && cityOf(s) !== drillCity.value) continue
+    const region = currentRegionOf(s)
     if (!region) continue
     const cur = map.get(region) || { name: region, suppliers: 0, contacted: 0, messages: 0, located: 0 }
     cur.suppliers++
@@ -73,7 +129,7 @@ const drillRegionStats = computed(() => {
       cur.contacted++
       cur.messages += s.chatCount
     }
-    if (s.detailed && s.detailed.lng != null) cur.located++
+    if (s.geo) cur.located++
     map.set(region, cur)
   }
   return map
@@ -84,18 +140,32 @@ const provinceRows = computed(() => [...provinceStats.value.values()]
   .filter(p => p.value > 0)
   .sort((a, b) => b.value - a.value))
 
-const drillRegionRows = computed(() => [...drillRegionStats.value.values()]
+const mapLevelRows = computed(() => [...mapLevelStats.value.values()]
   .map(r => ({ ...r, key: r.name, value: r[metric.value] || 0 }))
   .filter(r => r.value > 0)
   .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, 'zh-CN')))
 
-const rankRows = computed(() => drillProvince.value ? drillRegionRows.value : provinceRows.value)
+const rankRows = computed(() => drillProvince.value ? mapLevelRows.value : provinceRows.value)
 const rankTitle = computed(() => {
   if (!drillProvince.value) return '省份排行'
-  return drilledIsMunicipality.value ? '区域排行' : '城市排行'
+  if (drillCity.value) return '区县排行'
+  return MUNI_PROVINCES.has(drillProvince.value) ? '区域排行' : '城市排行'
 })
 const maxRowValue = computed(() => rankRows.value[0]?.value || 1)
 function barPct(v) { return Math.max(3, Math.round((v / maxRowValue.value) * 100)) + '%' }
+
+const geoSummary = computed(() => {
+  const res = { accurate: 0, approx: 0, failed: 0, pending: 0, noAddress: 0 }
+  for (const s of suppliers.value) {
+    if (!s.address) { res.noAddress++; continue }
+    if (s.geo) {
+      if (s.geo.accurate) res.accurate++
+      else res.approx++
+    } else if (s.geoState === 'failed') res.failed++
+    else res.pending++
+  }
+  return res
+})
 
 const totals = computed(() => {
   const list = suppliers.value
@@ -106,21 +176,21 @@ const totals = computed(() => {
     messages: list.reduce((n, s) => n + (s.chatCount || 0), 0),
     provinces: provinceStats.value.size,
     cities: new Set(list.filter(s => s.city).map(s => s.city)).size,
-    located: list.filter(s => s.detailed && s.detailed.lng != null).length,
+    located: list.filter(s => s.geo).length,
     unknown: list.filter(s => !s.province).length,
   }
 })
 
-function regionOf(s) {
-  if (MUNI_PROVINCES.has(s.province)) return s.district || ''
-  return s.parentCity || s.city || ''
-}
-
 const filteredSuppliers = computed(() => {
   let list = suppliers.value
   if (selectedProvince.value === UNKNOWN) list = list.filter(s => !s.province)
-  else if (selectedRegion.value) list = list.filter(s => s.province === drillProvince.value && regionOf(s) === selectedRegion.value)
-  else if (selectedProvince.value) list = list.filter(s => s.province === selectedProvince.value)
+  else if (selectedRegion.value) {
+    list = list.filter(s => {
+      if (s.province !== drillProvince.value) return false
+      if (drillCity.value && cityOf(s) !== drillCity.value) return false
+      return currentRegionOf(s) === selectedRegion.value
+    })
+  } else if (selectedProvince.value) list = list.filter(s => s.province === selectedProvince.value)
   return list.slice().sort((a, b) =>
     (b.chatCount || 0) - (a.chatCount || 0) ||
     (b.productCount || 0) - (a.productCount || 0) ||
@@ -130,6 +200,7 @@ const filteredSuppliers = computed(() => {
 const listTitle = computed(() => {
   if (selectedProvince.value === UNKNOWN) return '未识别地区'
   if (selectedRegion.value) return selectedRegion.value
+  if (drillCity.value) return drillCity.value
   return selectedProvince.value || '全部地区'
 })
 
@@ -144,7 +215,7 @@ function shortSupplierName(name) {
   return s.length > 10 ? s.slice(0, 10) + '…' : s
 }
 
-// ── 进入 / 退出省份 ──
+// ── 进入 / 退出省、市 ──
 function enterProvince(name) {
   if (!hasProvinceMap(name)) {
     selectedProvince.value = selectedProvince.value === name ? '' : name
@@ -152,25 +223,53 @@ function enterProvince(name) {
     return
   }
   drillProvince.value = name
+  drillCity.value = ''
   selectedProvince.value = name
+  selectedRegion.value = ''
+}
+
+function enterCity(name) {
+  const prov = drillProvince.value
+  if (!getCityGeoJson(name, prov)) {
+    selectedRegion.value = selectedRegion.value === name ? '' : name
+    return
+  }
+  drillCity.value = name
   selectedRegion.value = ''
 }
 
 function exitProvince() {
   drillProvince.value = ''
+  drillCity.value = ''
   selectedProvince.value = ''
   selectedRegion.value = ''
 }
 
-function hasProvinceMap(name) {
-  return !!(provinceMaps[name] && provinceMaps[name].features?.length)
+function goBack() {
+  if (drillCity.value) {
+    drillCity.value = ''
+    selectedRegion.value = ''
+    return
+  }
+  if (drillProvince.value) exitProvince()
 }
 
+const backLabel = computed(() => {
+  if (drillCity.value) return `← 返回${drillProvince.value}`
+  if (drillProvince.value) return '← 返回全国'
+  return ''
+})
+
+const crumbText = computed(() => {
+  if (drillCity.value) return `${drillProvince.value} · ${drillCity.value}`
+  return drillProvince.value
+})
+
 function onRankClick(p) {
-  if (drillProvince.value) {
-    selectedRegion.value = selectedRegion.value === p.name ? '' : p.name
-  } else {
+  if (!drillProvince.value) {
     enterProvince(p.name)
+  } else {
+    selectedRegion.value = selectedRegion.value === p.name ? '' : p.name
   }
 }
 
@@ -179,26 +278,122 @@ function toggleUnknown() {
     selectedProvince.value = ''
   } else {
     drillProvince.value = ''
+    drillCity.value = ''
     selectedRegion.value = ''
     selectedProvince.value = UNKNOWN
   }
 }
 
 function clearSelection() {
-  if (drillProvince.value && selectedRegion.value) {
+  if (selectedRegion.value) {
     selectedRegion.value = ''
     return
   }
-  if (drillProvince.value) {
-    exitProvince()
-    return
+  if (!drillProvince.value) {
+    selectedProvince.value = ''
+    selectedRegion.value = ''
   }
-  selectedProvince.value = ''
-  selectedRegion.value = ''
 }
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+// ── 地理编码状态 ──
+function attachGeoState(s) {
+  s.geoError = ''
+  if (!s.address) {
+    s.geo = null
+    s.geoState = 'none'
+    return
+  }
+  const entry = geocodeCache[normAddress(s.address)]
+  if (entry?.ok) {
+    s.geo = { lng: entry.lng, lat: entry.lat, level: entry.level, accurate: !!entry.accurate, formatted: entry.formatted || '' }
+    s.geoState = 'ok'
+  } else if (isFreshFail(entry)) {
+    s.geo = null
+    s.geoState = 'failed'
+    s.geoError = entry.reason || ''
+  } else {
+    s.geo = null
+    s.geoState = 'pending'
+  }
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)) }
+
+async function runGeocode(retryFailed = false) {
+  if (geocodeProgress.value.running) return
+  const key = amapKey.value
+  if (!key) {
+    ElMessage.warning('请先填写高德开放平台「Web服务」Key')
+    return
+  }
+  const targets = suppliers.value.filter(s => {
+    if (!s.address) return false
+    const entry = geocodeCache[normAddress(s.address)]
+    if (entry?.ok) return false
+    if (!retryFailed && isFreshFail(entry)) return false
+    return true
+  })
+  if (!targets.length) {
+    if (retryFailed) ElMessage.info('没有需要重试的地址')
+    return
+  }
+  geocodeProgress.value = { running: true, done: 0, total: targets.length, failed: 0, error: '' }
+  for (const s of targets) {
+    const ck = normAddress(s.address)
+    try {
+      const result = await geocodeAddress(s.address, key)
+      if (result) {
+        geocodeCache[ck] = { ok: true, ...result, ts: Date.now() }
+        s.geo = { lng: result.lng, lat: result.lat, level: result.level, accurate: result.accurate, formatted: result.formatted }
+        s.geoState = 'ok'
+        s.geoError = ''
+      } else {
+        geocodeCache[ck] = { ok: false, reason: '高德未匹配到该地址', ts: Date.now() }
+        s.geo = null
+        s.geoState = 'failed'
+        s.geoError = '高德未匹配到该地址'
+        geocodeProgress.value.failed++
+      }
+    } catch (e) {
+      const msg = e?.message || String(e)
+      // Key 无效 / 配额用完等，直接中止本次批量解析
+      if (/INVALID|KEY|QUOTA|LIMIT|权限|配额|OVER/i.test(msg)) {
+        geocodeProgress.value.error = msg
+        geocodeProgress.value.running = false
+        saveGeocodeCache(geocodeCache)
+        ElMessage.error('高德地理编码失败：' + msg)
+        return
+      }
+      geocodeCache[ck] = { ok: false, reason: msg, ts: Date.now() }
+      s.geo = null
+      s.geoState = 'failed'
+      s.geoError = msg
+      geocodeProgress.value.failed++
+    }
+    geocodeProgress.value.done++
+    saveGeocodeCache(geocodeCache)
+    await sleep(320)
+  }
+  saveGeocodeCache(geocodeCache)
+  geocodeProgress.value.running = false
+  await nextTick()
+  renderChart()
+}
+
+async function saveKeyAndGeocode() {
+  const k = String(amapKeyInput.value || '').trim()
+  if (!k) {
+    ElMessage.warning('请填写高德「Web服务」Key')
+    return
+  }
+  amapKey.value = await saveAmapKey(k)
+  amapKeyInput.value = amapKey.value
+  ElMessage.success('已保存高德 Key（仅存本机浏览器）')
+  runGeocode(false)
 }
 
 async function load() {
@@ -222,7 +417,7 @@ async function load() {
       const chat = chatMap.get(name)
       const region = resolveRegion(address, briefAddress)
       const fi = g.archive?.factory_info || null
-      list.push({
+      const s = {
         name,
         address,
         briefAddress,
@@ -240,14 +435,16 @@ async function load() {
         factoryScore: typeof g.archive?.factory_score === 'number' ? g.archive.factory_score : null,
         factoryLevel: g.archive?.factory_level || '',
         isFactory: fi?.['是否真实工厂'] || '',
-      })
+      }
+      attachGeoState(s)
+      list.push(s)
       seen.add(name)
     }
     // 只有聊天记录、没有商品分组的供应商也纳入（无地址 → 未识别地区）
     for (const c of (chatRes?.suppliers || [])) {
       const name = c.supplier_name || c.display_name || c.login_id || ''
       if (!name || seen.has(name)) continue
-      list.push({
+      const s = {
         name,
         address: '',
         briefAddress: '',
@@ -265,19 +462,22 @@ async function load() {
         factoryScore: null,
         factoryLevel: '',
         isFactory: '',
-      })
+      }
+      attachGeoState(s)
+      list.push(s)
     }
     suppliers.value = list
-    if (selectedRegion.value) {
-      const exists = drillRegionStats.value.has(selectedRegion.value)
-      if (!exists) selectedRegion.value = ''
+    if (selectedRegion.value && !mapLevelStats.value.has(selectedRegion.value)) {
+      selectedRegion.value = ''
     }
     if (selectedProvince.value && selectedProvince.value !== UNKNOWN && !provinceStats.value.has(selectedProvince.value)) {
       selectedProvince.value = ''
-      if (drillProvince.value) drillProvince.value = ''
+      drillProvince.value = ''
+      drillCity.value = ''
     }
     await nextTick()
     renderChart()
+    if (amapKey.value && geoSummary.value.pending > 0) runGeocode(false)
   } catch (e) {
     console.error('[MapPage] 加载失败:', e)
     ElMessage.error('地图数据加载失败：' + (e?.message || e))
@@ -286,7 +486,7 @@ async function load() {
   }
 }
 
-// ── 省份边界范围（用于「我的位置」判断与同区供应商散开）──
+// ── 地图边界范围（用于「我的位置」判断）──
 function scanCoords(coords, acc) {
   if (typeof coords[0] === 'number') {
     const [lng, lat] = coords
@@ -299,55 +499,39 @@ function scanCoords(coords, acc) {
   for (const c of coords) scanCoords(c, acc)
 }
 
-function provinceBounds(name) {
-  if (boundsCache.has(name)) return boundsCache.get(name)
+function featuresBounds(features, cacheKey) {
+  if (cacheKey && boundsCache.has(cacheKey)) return boundsCache.get(cacheKey)
   const acc = { minLng: Infinity, maxLng: -Infinity, minLat: Infinity, maxLat: -Infinity }
-  for (const f of (provinceMaps[name]?.features || [])) {
+  for (const f of (features || [])) {
     if (f.geometry?.coordinates) scanCoords(f.geometry.coordinates, acc)
   }
   if (!Number.isFinite(acc.minLng)) {
     const b = { minLng: 73, maxLng: 135, minLat: 3, maxLat: 54 }
-    boundsCache.set(name, b)
+    if (cacheKey) boundsCache.set(cacheKey, b)
     return b
   }
-  boundsCache.set(name, acc)
+  if (cacheKey) boundsCache.set(cacheKey, acc)
   return acc
 }
 
-function buildSupplierMarkers(prov) {
-  const detailed = suppliers.value.filter(s => s.province === prov && s.detailed && s.detailed.lng != null)
-  if (!detailed.length) return []
-  const bounds = provinceBounds(prov)
-  const span = Math.max(bounds.maxLng - bounds.minLng, bounds.maxLat - bounds.minLat, 0.5)
-  const step = Math.max(0.012, span / 52)
-  const groups = new Map()
-  for (const s of detailed) {
-    const key = `${s.detailed.lng.toFixed(3)},${s.detailed.lat.toFixed(3)}`
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(s)
-  }
-  const markers = []
-  for (const arr of groups.values()) {
-    arr.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-    arr.forEach((s, i) => {
-      let lng = s.detailed.lng
-      let lat = s.detailed.lat
-      if (arr.length > 1 && i > 0) {
-        const angle = i * 2.399963
-        const r = step * Math.sqrt(i)
-        lng += Math.cos(angle) * r
-        lat += Math.sin(angle) * r
-      }
-      markers.push({
-        name: s.name,
-        value: [lng, lat],
-        shortLabel: shortSupplierName(s.name),
-        region: regionOf(s),
-        supplier: s,
-      })
-    })
-  }
-  return markers
+// 仅使用高德地理编码解析出的真实经纬度，不做任何人为偏移
+function buildSupplierMarkers() {
+  const prov = drillProvince.value
+  if (!prov) return []
+  const city = drillCity.value
+  return suppliers.value
+    .filter(s => s.province === prov && s.geo && (!city || cityOf(s) === city))
+    .map(s => ({
+      name: s.name,
+      value: [s.geo.lng, s.geo.lat],
+      shortLabel: (s.geo.accurate ? '' : '≈') + shortSupplierName(s.name),
+      supplier: s,
+      itemStyle: {
+        color: s.chatCount > 0 ? '#c9873c' : '#8e9aaf',
+        opacity: s.geo.accurate ? 1 : 0.45,
+        borderType: s.geo.accurate ? 'solid' : 'dashed',
+      },
+    }))
 }
 
 function renderChart() {
@@ -357,35 +541,53 @@ function renderChart() {
     chart.on('click', onChartClick)
   }
   const prov = drillProvince.value
-  const drilled = !!prov && hasProvinceMap(prov)
+  const city = drillCity.value
+  let level = 'nation'
+  let geojson = null
   let mapName = 'china'
-  let regionStats = provinceStats.value
 
-  if (drilled) {
-    mapName = `province-${prov}`
-    if (!registeredProvinceMaps.has(mapName)) {
-      echarts.registerMap(mapName, provinceMaps[prov])
-      registeredProvinceMaps.add(mapName)
+  if (prov && hasProvinceMap(prov)) {
+    if (city) {
+      const cg = getCityGeoJson(city, prov)
+      if (cg) {
+        level = 'city'
+        geojson = cg
+        mapName = `city-${prov}-${city}`
+      } else {
+        level = 'province'
+        geojson = provinceMaps[prov]
+        mapName = `province-${prov}`
+      }
+    } else {
+      level = 'province'
+      geojson = provinceMaps[prov]
+      mapName = `province-${prov}`
     }
-    regionStats = drillRegionStats.value
   }
 
+  if (level !== 'nation') {
+    if (!registeredMaps.has(mapName)) {
+      echarts.registerMap(mapName, geojson)
+      registeredMaps.add(mapName)
+    }
+  }
+
+  const regionStats = level === 'nation' ? provinceStats.value : mapLevelStats.value
   const values = [...regionStats.values()].map(r => r[metric.value] || 0)
   const maxVal = Math.max(1, ...values)
 
   let data
-  if (drilled) {
-    data = provinceMaps[prov].features.map(f => {
-      const name = f.properties?.name || ''
-      return { name, value: regionStats.get(name)?.[metric.value] || 0 }
-    })
-  } else {
+  if (level === 'nation') {
     data = PROVINCE_NAMES.map(name => ({
       name,
       value: regionStats.get(name)?.[metric.value] || 0,
     }))
-    // 南海诸岛（地图要素）保持 0 值
     data.push({ name: '南海诸岛', value: 0 })
+  } else {
+    data = geojson.features.map(f => {
+      const name = f.properties?.name || ''
+      return { name, value: regionStats.get(name)?.[metric.value] || 0 }
+    })
   }
 
   const series = [
@@ -399,9 +601,8 @@ function renderChart() {
     },
   ]
 
-  // 省内视图：仅标注有详细地址（工商注册地址 / 店铺详细地址）的供应商，同一区域自动散开
-  if (drilled) {
-    const markers = buildSupplierMarkers(prov)
+  if (level !== 'nation') {
+    const markers = buildSupplierMarkers()
     if (markers.length) {
       series.push({
         name: '供应商位置',
@@ -410,10 +611,7 @@ function renderChart() {
         geoIndex: 0,
         z: 6,
         symbolSize: 9,
-        data: markers.map(m => ({
-          ...m,
-          itemStyle: { color: m.supplier.chatCount > 0 ? '#c9873c' : '#8e9aaf' },
-        })),
+        data: markers,
         itemStyle: { borderColor: '#fff', borderWidth: 1.5 },
         label: {
           show: true,
@@ -436,8 +634,8 @@ function renderChart() {
 
   // 我的位置
   let showMyLoc = !!myLoc.value
-  if (showMyLoc && drilled) {
-    const b = provinceBounds(prov)
+  if (showMyLoc && level !== 'nation') {
+    const b = featuresBounds(geojson.features, `map:${mapName}`)
     const loc = myLoc.value
     if (loc.lng < b.minLng - 0.2 || loc.lng > b.maxLng + 0.2 || loc.lat < b.minLat - 0.2 || loc.lat > b.maxLat + 0.2) {
       showMyLoc = false
@@ -468,9 +666,9 @@ function renderChart() {
     })
   }
 
-  const geoLayout = drilled
-    ? { zoom: 1.05 }
-    : { zoom: 1.18, center: [104.5, 36.5] }
+  const geoLayout = level === 'nation'
+    ? { zoom: 1.18, center: [104.5, 36.5] }
+    : { zoom: 1.05 }
 
   chart.setOption({
     tooltip: {
@@ -481,7 +679,7 @@ function renderChart() {
       borderWidth: 1,
       padding: [8, 10],
       textStyle: { color: '#303133', fontSize: 12 },
-      extraCssText: 'max-width: 330px; white-space: normal;',
+      extraCssText: 'max-width: 340px; white-space: normal;',
       formatter: (p) => {
         if (p.seriesName === '我的位置') {
           const loc = myLoc.value
@@ -493,8 +691,12 @@ function renderChart() {
           if (!s) return ''
           const locParts = [s.province, s.city, s.district].filter((v, i, a) => v && a.indexOf(v) === i)
           const lines = [`<b>${esc(s.name)}</b>`]
-          lines.push(`<span style="color:#909399">${esc(locParts.join(' · '))}${s.detailed?.precision === 'district' ? '（定位到区县）' : '（定位到城市）'}</span>`)
+          lines.push(`<span style="color:#909399">${esc(locParts.join(' · '))}</span>`)
           if (s.address) lines.push(`详细地址：${esc(s.address)}`)
+          if (s.geo) {
+            if (s.geo.formatted) lines.push(`高德解析：${esc(s.geo.formatted)}`)
+            lines.push(`定位精度：${esc(s.geo.level || '未知')}${s.geo.accurate ? '' : '（近似位置）'}`)
+          }
           lines.push(`地址来源：${s.hasBizAddress ? '工商注册地址' : '店铺/档案详细地址'}`)
           const fparts = []
           if (s.isFactory === '是') fparts.push('真实工厂')
@@ -505,21 +707,28 @@ function renderChart() {
           lines.push(`聊天 ${s.chatCount || 0} 条 · 商品 ${s.productCount || 0}`)
           return lines.join('<br/>')
         }
-        const st = drilled ? regionStats.get(p.name) : provinceStats.value.get(p.name)
-        if (drilled) {
-          if (!st) return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>`
-          return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条<br/>有详细地址 ${st.located} 家<br/><span style="color:#909399">点击查看该区域供应商</span>`
+        const st = level === 'nation' ? provinceStats.value.get(p.name) : regionStats.get(p.name)
+        if (level === 'nation') {
+          if (!st) {
+            return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hasProvinceMap(p.name) ? '<br/><span style="color:#909399">点击进入该省</span>' : ''}`
+          }
+          const cityCount = new Set(suppliers.value.filter(s => s.province === p.name && s.city).map(s => s.city)).size
+          return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条`
+            + (cityCount ? `<br/>覆盖城市 ${cityCount} 个` : '')
+            + `<br/>已解析定位 ${st.located} 家`
+            + (hasProvinceMap(p.name) ? '<br/><span style="color:#909399">点击进入该省查看详细位置</span>' : '')
         }
         if (!st) {
-          const canEnter = hasProvinceMap(p.name)
-          return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${canEnter ? '<br/><span style="color:#909399">点击进入该省</span>' : ''}`
+          const hint = level === 'province' && !MUNI_PROVINCES.has(prov)
+            ? (getCityGeoJson(p.name, prov) ? '点击进入该市查看详细位置' : '')
+            : '点击查看该区域供应商'
+          return `<b>${esc(p.name)}</b><br/><span style="color:#909399">暂无供应商数据</span>${hint ? `<br/><span style="color:#909399">${hint}</span>` : ''}`
         }
-        const cityCount = new Set(suppliers.value.filter(s => s.province === p.name && s.city).map(s => s.city)).size
-        const canEnter = hasProvinceMap(p.name)
-        return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条`
-          + (cityCount ? `<br/>覆盖城市 ${cityCount} 个` : '')
-          + `<br/>有详细地址 ${st.located} 家`
-          + (canEnter ? '<br/><span style="color:#909399">点击进入该省查看详细位置</span>' : '')
+        let hint = '点击查看该区域供应商'
+        if (level === 'province' && !MUNI_PROVINCES.has(prov)) {
+          hint = getCityGeoJson(p.name, prov) ? '点击进入该市查看详细位置' : '点击查看该区域供应商'
+        }
+        return `<b>${esc(p.name)}</b><br/>供应商 ${st.suppliers} 家<br/>已沟通 ${st.contacted} 家<br/>聊天 ${st.messages} 条<br/>已解析定位 ${st.located} 家<br/><span style="color:#909399">${hint}</span>`
       },
     },
     visualMap: {
@@ -544,7 +753,7 @@ function renderChart() {
       ...geoLayout,
       label: {
         show: true,
-        fontSize: drilled ? 10 : 9,
+        fontSize: level === 'nation' ? 9 : 10,
         color: '#7a6a55',
         formatter: (p) => HIDDEN_LABELS.has(p.name) ? '' : p.name,
       },
@@ -563,12 +772,22 @@ function onChartClick(p) {
   if (p?.seriesName === '供应商位置') return
   const name = p?.name
   if (!name) return
-  if (!drillProvince.value) {
+  const prov = drillProvince.value
+  if (!prov) {
     if (name !== '南海诸岛' && PROVINCE_NAMES.includes(name)) enterProvince(name)
     return
   }
-  if (provinceMaps[drillProvince.value]?.features?.some(f => f.properties?.name === name)) {
+  if (drillCity.value) {
+    const names = getCityRegionNames(drillCity.value, prov)
+    if (names.includes(name)) selectedRegion.value = selectedRegion.value === name ? '' : name
+    return
+  }
+  if (MUNI_PROVINCES.has(prov)) {
     selectedRegion.value = selectedRegion.value === name ? '' : name
+    return
+  }
+  if (provinceMaps[prov]?.features?.some(f => f.properties?.name === name)) {
+    enterCity(name)
   }
 }
 
@@ -647,6 +866,9 @@ async function clearMyLoc() {
 function onResize() { chart?.resize() }
 
 onMounted(async () => {
+  amapKey.value = await loadAmapKey()
+  amapKeyInput.value = amapKey.value
+  Object.assign(geocodeCache, await loadGeocodeCache())
   await loadMyLoc()
   await load()
   window.addEventListener('resize', onResize)
@@ -657,7 +879,7 @@ onBeforeUnmount(() => {
   chart = null
 })
 
-watch([metric, provinceStats, drillProvince], async () => {
+watch([metric, provinceStats, mapLevelStats, drillProvince, drillCity], async () => {
   await nextTick()
   renderChart()
 })
@@ -668,7 +890,7 @@ watch([metric, provinceStats, drillProvince], async () => {
     <header class="mp-head">
       <div>
         <h2 class="mp-title">工厂地图</h2>
-        <p class="mp-sub">点击省份进入省内查看详细位置；地图仅标注有详细地址（工商注册地址 / 店铺详细地址）的供应商，按区县定位并自动散开，避免同一区域叠成一个点。</p>
+        <p class="mp-sub">点击省份 → 点击城市 → 查看供应商真实位置；点位仅使用高德地理编码解析详细地址得到的真实经纬度，不做人为偏移，未解析或解析失败的供应商不落点。</p>
       </div>
       <el-button type="primary" plain :loading="loading" @click="load">刷新数据</el-button>
     </header>
@@ -676,7 +898,7 @@ watch([metric, provinceStats, drillProvince], async () => {
     <div class="mp-stats">
       <div class="st-card">
         <div class="st-num">{{ totals.located }}</div>
-        <div class="st-label">已定位供应商（{{ totals.cities }} 城 / {{ totals.provinces }} 省）</div>
+        <div class="st-label">已解析定位（{{ totals.cities }} 城 / {{ totals.provinces }} 省）</div>
       </div>
       <div class="st-card">
         <div class="st-num">{{ totals.suppliers }}</div>
@@ -700,8 +922,8 @@ watch([metric, provinceStats, drillProvince], async () => {
       <section class="mp-map-card">
         <div class="mp-toolbar">
           <div class="mp-toolbar-left">
-            <el-button v-if="drillProvince" size="small" @click="exitProvince">← 返回全国</el-button>
-            <span v-if="drillProvince" class="mp-crumb">{{ drillProvince }}</span>
+            <el-button v-if="drillProvince" size="small" @click="goBack">{{ backLabel }}</el-button>
+            <span v-if="crumbText" class="mp-crumb">{{ crumbText }}</span>
             <el-radio-group v-model="metric" size="small">
               <el-radio-button value="contacted">已沟通供应商</el-radio-button>
               <el-radio-button value="suppliers">全部供应商</el-radio-button>
@@ -711,9 +933,10 @@ watch([metric, provinceStats, drillProvince], async () => {
           <span class="mp-legend" v-if="drillProvince">
             <i class="dot contacted"></i>已沟通
             <i class="dot idle"></i>未沟通
+            <i class="dot approx"></i>近似
           </span>
           <span class="mp-tip">
-            {{ drillProvince ? '点击城市/区域筛选 · ' : '点击省份进入查看详细位置 · ' }}滚轮缩放 · 拖拽移动 · 已定位 {{ totals.located }} 家
+            {{ drillProvince ? '点击区域筛选 · ' : '点击省份进入 · ' }}滚轮缩放 · 拖拽移动 · 已解析定位 {{ totals.located }} 家
           </span>
         </div>
         <div ref="chartEl" class="mp-chart"></div>
@@ -738,8 +961,34 @@ watch([metric, provinceStats, drillProvince], async () => {
               <span class="prov-num">{{ p.value }}</span>
             </div>
             <div v-if="!rankRows.length" class="pane-empty">
-              暂无供应商地区数据。进入供应商商品详情页会自动采集所在地区（简略地址），进入店铺主页/工商页会补充详细地址；只有详细地址能定位到地图。
+              暂无供应商地区数据。进入供应商商品详情页会自动采集所在地区（简略地址），进入店铺主页/工商页会补充详细地址；只有详细地址才能通过高德解析定位到地图。
             </div>
+          </div>
+        </div>
+
+        <div class="side-card">
+          <div class="side-title">
+            位置解析
+            <span class="side-sub">高德地理编码</span>
+          </div>
+          <div class="geo-summary">
+            <span class="geo-chip ok">精准 {{ geoSummary.accurate }}</span>
+            <span class="geo-chip approx">近似 {{ geoSummary.approx }}</span>
+            <span class="geo-chip pending">待解析 {{ geoSummary.pending }}</span>
+            <span class="geo-chip fail">失败 {{ geoSummary.failed }}</span>
+          </div>
+          <div class="geo-key-row">
+            <el-input v-model="amapKeyInput" size="small" type="password" show-password placeholder="高德开放平台「Web服务」Key" />
+            <el-button size="small" type="primary" @click="saveKeyAndGeocode">保存</el-button>
+          </div>
+          <div class="geo-hint">Key 仅保存在本机浏览器；按工商/店铺详细地址解析真实经纬度，解析失败不落点。可在 lbs.amap.com 申请「Web服务」Key。</div>
+          <div v-if="geocodeProgress.running" class="geo-progress">
+            正在解析 {{ geocodeProgress.done }}/{{ geocodeProgress.total }}（失败 {{ geocodeProgress.failed }}）
+          </div>
+          <div v-else-if="geocodeProgress.error" class="geo-error">{{ geocodeProgress.error }}</div>
+          <div v-else class="geo-actions">
+            <el-button v-if="geoSummary.pending > 0 && amapKey" size="small" @click="runGeocode(false)">解析 {{ geoSummary.pending }} 个地址</el-button>
+            <el-button v-if="geoSummary.failed > 0 && amapKey" size="small" @click="runGeocode(true)">重试失败项（{{ geoSummary.failed }}）</el-button>
           </div>
         </div>
 
@@ -783,7 +1032,7 @@ watch([metric, provinceStats, drillProvince], async () => {
           <div class="side-title">
             {{ listTitle }} 供应商
             <span class="side-sub">{{ filteredSuppliers.length }} 家</span>
-            <el-button v-if="selectedProvince || selectedRegion" link type="primary" size="small" class="side-clear" @click="clearSelection">{{ drillProvince ? '查看全省' : '查看全部' }}</el-button>
+            <el-button v-if="selectedRegion || (!drillProvince && selectedProvince)" link type="primary" size="small" class="side-clear" @click="clearSelection">查看全部</el-button>
           </div>
           <div class="sup-list">
             <div v-for="s in filteredSuppliers" :key="s.name" class="sup-item">
@@ -798,7 +1047,11 @@ watch([metric, provinceStats, drillProvince], async () => {
                 </div>
                 <div class="sup-tags">
                   <el-tag v-if="s.city" size="small" effect="plain" type="primary">{{ s.parentCity ? s.parentCity + ' · ' + s.city : s.city }}</el-tag>
-                  <el-tag v-if="s.detailed" size="small" type="success" effect="plain">已标注{{ s.detailed.district ? ' · ' + s.detailed.district : '' }}</el-tag>
+                  <el-tag v-if="s.geo" size="small" :type="s.geo.accurate ? 'success' : 'warning'" effect="plain" :title="`高德解析精度：${s.geo.level || '未知'}`">
+                    {{ s.geo.accurate ? '精准定位' : '近似定位' }}{{ s.geo.level ? ' · ' + s.geo.level : '' }}
+                  </el-tag>
+                  <el-tag v-else-if="s.address && s.geoState === 'failed'" size="small" type="danger" effect="plain" :title="s.geoError || '解析失败'">解析失败</el-tag>
+                  <el-tag v-else-if="s.address" size="small" type="info" effect="plain">待解析位置</el-tag>
                   <el-tag v-else size="small" type="info" effect="plain">仅省市，未标注地图</el-tag>
                   <el-tag v-if="s.chatCount" size="small" type="warning">聊天 {{ s.chatCount }}</el-tag>
                   <el-tag v-else size="small" type="info">未沟通</el-tag>
@@ -847,6 +1100,7 @@ watch([metric, provinceStats, drillProvince], async () => {
 .mp-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; }
 .mp-legend .dot.contacted { background: #c9873c; }
 .mp-legend .dot.idle { background: #8e9aaf; }
+.mp-legend .dot.approx { background: #c9873c; opacity: 0.45; border: 1px dashed #fff; }
 .mp-tip { font-size: 12px; color: #a8abb2; }
 .mp-chart { width: 100%; height: 600px; }
 
@@ -864,6 +1118,19 @@ watch([metric, provinceStats, drillProvince], async () => {
 .prov-bar { flex: 1; height: 8px; background: #f4f1eb; border-radius: 4px; overflow: hidden; }
 .prov-bar i { display: block; height: 100%; background: linear-gradient(90deg, #e0ba8a, #c9975c); border-radius: 4px; }
 .prov-num { width: 34px; text-align: right; font-size: 12px; font-weight: 600; color: #c9975c; flex-shrink: 0; }
+
+.geo-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.geo-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #f4f6f8; color: #606266; }
+.geo-chip.ok { background: #eef8f1; color: #3f8f5a; }
+.geo-chip.approx { background: #fdf4ea; color: #b07b3e; }
+.geo-chip.pending { background: #f4f6f8; color: #909399; }
+.geo-chip.fail { background: #fdf0f0; color: #c45656; }
+.geo-key-row { display: flex; gap: 8px; align-items: center; }
+.geo-key-row .el-input { flex: 1; }
+.geo-hint { margin-top: 6px; font-size: 11px; color: #a8abb2; line-height: 1.6; }
+.geo-progress { margin-top: 8px; font-size: 12px; color: #c9975c; }
+.geo-error { margin-top: 8px; font-size: 12px; color: #c45656; line-height: 1.5; }
+.geo-actions { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
 
 .myloc-form { display: flex; flex-direction: column; gap: 8px; }
 .myloc-coords { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
