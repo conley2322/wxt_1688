@@ -9,7 +9,7 @@ on:
     tags: ['package-v*']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   package:
@@ -51,9 +51,43 @@ jobs:
           archive="alocs-1688-standalone-$version-chrome"
           mkdir -p "$RUNNER_TEMP/alocs-release"
           cp ".output/$archive.zip" ".output/$archive.crx" "$RUNNER_TEMP/alocs-release/"
+      - name: Generate update manifest
+        working-directory: wxt
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          appid=$(node --input-type=module -e "import { RELEASE_ID } from './scripts/chromium-release.js'; console.log(RELEASE_ID)")
+          dir="$RUNNER_TEMP/alocs-release"
+          mv "$dir/alocs-1688-standalone-${version}-chrome.crx" "$dir/alocs-1688.crx"
+          cat > "$dir/update.xml" <<EOF
+          <?xml version='1.0' encoding='UTF-8'?>
+          <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+            <app appid='${appid}'>
+              <updatecheck codebase='https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/alocs-1688.crx' version='${version}' />
+            </app>
+          </gupdate>
+          EOF
+          cat "$dir/update.xml"
       - name: Upload ZIP and CRX
         uses: actions/upload-artifact@v4
         with:
           name: alocs-1688-chrome
           path: ${{ runner.temp }}/alocs-release/
           if-no-files-found: error
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/package-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./wxt/package.json').version")
+          dir="$RUNNER_TEMP/alocs-release"
+          gh release create "$GITHUB_REF_NAME" \
+            "$dir/alocs-1688.crx" \
+            "$dir/update.xml" \
+            "$dir/alocs-1688-standalone-${version}-chrome.zip" \
+            --title "ALOCS-1688 v${version}" \
+            --notes "v${version}" \
+            --latest --verify-tag

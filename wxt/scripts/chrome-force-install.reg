@@ -1,0 +1,4 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Policies\Google\Chrome\ExtensionInstallForcelist]
+"1"="omlkcfhmicbbekplnfclgnpldachonoo;https://github.com/conley2322/wxt_1688/releases/latest/download/update.xml"
