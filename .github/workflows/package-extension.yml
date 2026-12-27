@@ -60,6 +60,7 @@ jobs:
           appid=$(node --input-type=module -e "import { RELEASE_ID } from './scripts/chromium-release.js'; console.log(RELEASE_ID)")
           dir="$RUNNER_TEMP/alocs-release"
           mv "$dir/alocs-1688-standalone-${version}-chrome.crx" "$dir/alocs-1688.crx"
+          cp scripts/win-auto-update.ps1 scripts/win-auto-update.bat scripts/chrome-remove-policy.reg "$dir/"
           cat > "$dir/update.xml" <<EOF
           <?xml version='1.0' encoding='UTF-8'?>
           <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
