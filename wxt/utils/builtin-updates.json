@@ -1,5 +1,41 @@
 [
   {
+    "id": "builtin-1.2.42",
+    "version": "1.2.42",
+    "title": "支持自定义更新源与静默开机自启",
+    "status": "published",
+    "created_at": "2026-12-27T13:55:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【新增】自动更新支持自定义更新源：在扩展目录放一个 update-source.txt（第一行写服务器地址），即可改为从自己的服务器更新</li><li>【优化】开机自启改为隐藏运行，不再闪现命令行窗口；更新成功时才弹窗提示重启 Chrome</li></ul>"
+  },
+  {
+    "id": "builtin-1.2.41",
+    "version": "1.2.41",
+    "title": "自动更新脚本改用 curl 并增加超时与日志",
+    "status": "published",
+    "created_at": "2026-12-27T13:43:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【修复】更新检查在网络卡住时黑框不消失的问题：改为调用系统 curl 并带超时限制</li><li>【新增】检查与更新记录写入扩展目录的 update.log，便于排查</li></ul>"
+  },
+  {
+    "id": "builtin-1.2.40",
+    "version": "1.2.40",
+    "title": "Windows 自动更新脚本随安装包内置",
+    "status": "published",
+    "created_at": "2026-12-27T13:38:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>【新增】安装包内置 Windows 自动更新脚本（win-auto-update.bat / win-auto-update.ps1）与策略清理文件，解压即可使用</li></ul>"
+  },
+  {
+    "id": "builtin-1.2.39",
+    "version": "1.2.39",
+    "title": "包含 1.2.37 多人共享升级全部内容",
+    "status": "published",
+    "created_at": "2026-12-27T13:22:00.000Z",
+    "created_by": "Conley",
+    "content": "<ul><li>本次发布包含 1.2.37 的全部更新内容：多人共享账号登录、分类共享开关、团队头像与地图协作</li></ul>"
+  },
+  {
     "id": "builtin-1.2.37",
     "version": "1.2.37",
     "title": "多人共享升级：账号登录、分类共享开关、团队头像与地图协作",

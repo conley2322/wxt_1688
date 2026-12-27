@@ -1,12 +1,12 @@
 ﻿# ALOCS-1688 扩展自动更新脚本（Windows）
 # 用法：本脚本和 win-auto-update.bat 位于扩展文件夹（「加载已解压的扩展程序」选择的那个目录）内。
-# 每次运行：检查 GitHub 最新版本 → 有新版就下载 zip 覆盖本文件夹 → 提示重启 Chrome。
-param([switch]$Silent)
+# 更新源：默认 GitHub Release；可在同目录放一个 update-source.txt（一行地址），改为自己的服务器。
+param([switch]$Silent, [switch]$Register)
 
 $ErrorActionPreference = 'Stop'
 
 $dir = $PSScriptRoot
-$base = 'https://github.com/conley2322/wxt_1688/releases/latest/download'
+$defaultBase = 'https://github.com/conley2322/wxt_1688/releases/latest/download'
 $logPath = Join-Path $dir 'update.log'
 
 function Write-Log([string]$msg) {
@@ -16,6 +16,16 @@ function Write-Log([string]$msg) {
 function Show-Msg([string]$text) {
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show($text, 'ALOCS-1688 自动更新') | Out-Null
+}
+
+# 读取更新源：优先同目录 update-source.txt 的第一行非空内容，否则用 GitHub
+function Get-UpdateBase {
+  $cfg = Join-Path $dir 'update-source.txt'
+  if (Test-Path $cfg) {
+    $line = Get-Content $cfg -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') } | Select-Object -First 1
+    if ($line) { return $line.TrimEnd('/') }
+  }
+  return $defaultBase
 }
 
 # 下载文件：优先用系统自带 curl.exe（带超时），没有则退回 Invoke-WebRequest
@@ -29,11 +39,24 @@ function Download([string]$url, [string]$out) {
   }
 }
 
+# -Register：注册开机自启（直接调用 powershell 隐藏窗口，不闪黑框）
+if ($Register) {
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\ALOCS-AutoUpdate.lnk'
+  $shell = New-Object -ComObject WScript.Shell
+  $shortcut = $shell.CreateShortcut($lnk)
+  $shortcut.TargetPath = $ps
+  $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dir\win-auto-update.ps1`" -Silent"
+  $shortcut.Save()
+  Write-Log '已注册开机自启'
+}
+
 try {
   Write-Host '正在检查更新...'
+  $base = Get-UpdateBase
   $manifest = Get-Content (Join-Path $dir 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   $localVersion = $manifest.version
-  Write-Log "当前版本 v$localVersion，开始检查更新"
+  Write-Log "当前版本 v$localVersion，更新源 $base"
 
   $xmlFile = Join-Path $env:TEMP 'alocs-update.xml'
   Download "$base/update.xml" $xmlFile

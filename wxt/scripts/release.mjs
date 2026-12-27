@@ -37,6 +37,12 @@ try {
   if (e.message.startsWith('tag ')) throw e
 }
 
+// 发版前必须已在产品更新日志里写好本版本记录
+const updates = JSON.parse(readFileSync(join(root, 'utils/builtin-updates.json'), 'utf8'))
+if (!updates.some(u => u.version === version)) {
+  throw new Error(`请先在 wxt/utils/builtin-updates.json 添加 v${version} 的更新记录，再发版`)
+}
+
 pkg.version = version
 writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
 
